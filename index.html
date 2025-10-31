@@ -1,0 +1,1733 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Event & Test Management</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tone.js for sound -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.min.js"></script>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import {
+            getFirestore, setLogLevel, doc, getDoc, addDoc, setDoc, updateDoc,
+            deleteDoc, onSnapshot, collection, query, where, getDocs
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        // FIX: Import Auth modules
+        import {
+            getAuth, signInAnonymously, signInWithCustomToken
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+        // --- GLOBAL APP STATE ---
+        const app = {
+            db: null,
+            appId: typeof __app_id !== 'undefined' ? __app_id : 'default-event-app',
+            currentUser: null, // Will store { id, username, role, displayName }
+            currentView: 'login',
+            currentTest: null, // Stores test data when user is taking a test
+            testIntervalTimer: null,
+            testOverallTimer: null,
+            buzzer: null
+        };
+
+        // --- FIREBASE CONFIG ---
+        // Config updated with your provided values
+        // FIX: Use `typeof` to prevent ReferenceError if __firebase_config is not defined
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+            apiKey: "AIzaSyDPtC0hjx0_vT7s9u6_KR3Rx84XGaJRntw",
+            authDomain: "event-test-management-app.firebaseapp.com",
+            projectId: "event-test-management-app",
+            storageBucket: "event-test-management-app.firebasestorage.app",
+            messagingSenderId: "409941453508",
+            appId: "1:409941453508:web:0db5851fd41216ba2bb791",
+            measurementId: "G-N14NE14TFW"
+        };
+
+        // --- PATH BUILDERS ---
+        const paths = {
+            users: () => `/artifacts/${app.appId}/public/data/customUsers`,
+            userDoc: (id) => `/artifacts/${app.appId}/public/data/customUsers/${id}`,
+            tests: () => `/artifacts/${app.appId}/public/data/tests`,
+            testDoc: (id) => `/artifacts/${app.appId}/public/data/tests/${id}`,
+            userTests: () => `/artifacts/${app.appId}/public/data/userTests`,
+            userTestDoc: (id) => `/artifacts/${app.appId}/public/data/userTests/${id}`,
+        };
+
+        // --- INITIALIZATION ---
+        async function initialize() {
+            try {
+                const firebaseApp = initializeApp(firebaseConfig);
+                app.db = getFirestore(firebaseApp);
+
+                // FIX: Add Firebase Auth to satisfy security rules (request.auth != null)
+                const auth = getAuth(firebaseApp);
+                if (typeof __initial_auth_token !== 'undefined') {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                    console.log("Firebase Custom Auth successful.", auth.currentUser?.uid);
+                } else {
+                    await signInAnonymously(auth);
+                    console.log("Firebase Anonymous Auth successful.", auth.currentUser?.uid);
+                }
+
+                setLogLevel('Debug');
+                console.log("Firebase Initialized. App ID:", app.appId);
+
+                // FIX: Don't start audio here. It must be done after a user gesture.
+                // It will be initialized in initAudio() on the first click.
+
+                // Check session storage for logged-in user
+                const sessionUser = sessionStorage.getItem('eventAppUser');
+                if (sessionUser) {
+                    app.currentUser = JSON.parse(sessionUser);
+                    console.log("Restored session for:", app.currentUser.username);
+                    renderView(app.currentUser.role === 'admin' ? 'adminDashboard' : 'userDashboard');
+                } else {
+                    renderView('login');
+                }
+
+                // Add global event listeners (delegated)
+                document.body.addEventListener('click', handleGlobalClick);
+
+            } catch (e) {
+                console.error("Initialization Error:", e);
+                document.getElementById('app-container').innerHTML = `<div class="p-4 text-red-700 bg-red-100 rounded-lg">Error initializing application. Please check console.</div>`;
+            }
+        }
+
+        // FIX: Add a function to initialize audio context on user gesture
+        async function initAudio() {
+            if (Tone.context.state !== 'running') {
+                await Tone.start();
+                console.log('AudioContext started after user gesture.');
+                app.buzzer = new Tone.NoiseSynth({
+                    noise: { type: 'pink' },
+                    envelope: { attack: 0.01, decay: 0.15, sustain: 0, release: 0.1 }
+                }).toDestination();
+            }
+        }
+
+        // --- NAVIGATION & VIEW RENDERING ---
+        function renderView(viewName, data = null) {
+            app.currentView = viewName;
+            const container = document.getElementById('app-container');
+            container.innerHTML = getLoadingSpinner(); // Show spinner during render
+
+            let html = '';
+            // Clear any active test timers
+            if (app.testIntervalTimer) clearInterval(app.testIntervalTimer);
+            if (app.testOverallTimer) clearTimeout(app.testOverallTimer);
+
+            switch (viewName) {
+                case 'login':
+                    html = renderLoginView();
+                    break;
+                case 'adminDashboard':
+                    html = renderAdminDashboard();
+                    break;
+                case 'adminUserManagement':
+                    html = renderAdminUserManagement();
+                    // loadUsersForAdmin(); // MOVED
+                    break;
+                case 'adminTestCreation':
+                    html = renderAdminTestCreation(data); // data could be a test to edit
+                    // loadTestsForAdmin(); // MOVED
+                    break;
+                case 'adminTestAssignment':
+                    html = renderAdminTestAssignment();
+                    // loadTestsAndUsersForAssignment(); // MOVED
+                    break;
+                case 'adminResults':
+                    html = renderAdminResults();
+                    // loadTestsForResults(); // MOVED
+                    break;
+                case 'userDashboard':
+                    html = renderUserDashboard();
+                    // loadUserTests(); // MOVED
+                    break;
+                case 'userTestTaking':
+                    html = renderUserTestTaking(data); // data must be { userTest, test }
+                    // startTest(data); // MOVED
+                    break;
+                case 'leaderboard':
+                    html = renderLeaderboard(data); // data must be testId
+                    // loadLeaderboardData(data); // MOVED
+                    break;
+                default:
+                    html = renderLoginView();
+            }
+            container.innerHTML = html;
+
+            // --- FIX: Call load/async functions AFTER innerHTML is set ---
+            switch (viewName) {
+                case 'adminUserManagement':
+                    loadUsersForAdmin();
+                    break;
+                case 'adminTestCreation':
+                    loadTestsForAdmin();
+                    break;
+                case 'adminTestAssignment':
+                    loadTestsAndUsersForAssignment();
+                    break;
+                case 'adminResults':
+                    loadTestsForResults();
+                    break;
+                case 'userDashboard':
+                    loadUserTests();
+                    break;
+                case 'userTestTaking':
+                    startTest(data);
+                    break;
+                case 'leaderboard':
+                    loadLeaderboardData(data);
+                    break;
+            }
+        }
+
+        function getNav(role) {
+            const commonClasses = "px-4 py-2 rounded-lg transition duration-200";
+            const activeClasses = "bg-blue-600 text-white";
+            const inactiveClasses = "bg-gray-200 text-gray-700 hover:bg-gray-300";
+
+            if (role === 'admin') {
+                return `
+                    <nav class="bg-gray-100 p-4 rounded-lg shadow-md mb-6 flex flex-wrap gap-2 justify-center">
+                        <button data-view="adminDashboard" class="${app.currentView === 'adminDashboard' ? activeClasses : inactiveClasses} ${commonClasses}">Dashboard</button>
+                        <button data-view="adminUserManagement" class="${app.currentView === 'adminUserManagement' ? activeClasses : inactiveClasses} ${commonClasses}">User Management</button>
+                        <button data-view="adminTestCreation" class="${app.currentView === 'adminTestCreation' ? activeClasses : inactiveClasses} ${commonClasses}">Test Creator</button>
+                        <button data-view="adminTestAssignment" class="${app.currentView === 'adminTestAssignment' ? activeClasses : inactiveClasses} ${commonClasses}">Test Assignment</button>
+                        <button data-view="adminResults" class="${app.currentView === 'adminResults' ? activeClasses : inactiveClasses} ${commonClasses}">Results & Leaderboard</button>
+                        <button id="logout-btn" class="px-4 py-2 rounded-lg transition duration-200 bg-red-500 text-white hover:bg-red-600 ml-auto">Logout</button>
+                    </nav>
+                `;
+            } else {
+                return `
+                    <nav class="bg-gray-100 p-4 rounded-lg shadow-md mb-6 flex justify-between items-center">
+                        <h2 class="text-xl font-bold text-gray-800">Welcome, ${app.currentUser.displayName}</h2>
+                        <button id="logout-btn" class="px-4 py-2 rounded-lg transition duration-200 bg-red-500 text-white hover:bg-red-600">Logout</button>
+                    </nav>
+                `;
+            }
+        }
+
+        function getLoadingSpinner() {
+            return `
+                <div class="flex justify-center items-center h-64">
+                    <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"></div>
+                </div>
+            `;
+        }
+
+        function showModal(title, content, showClose = true) {
+            let modal = document.getElementById('app-modal');
+            if (modal) modal.remove(); // Remove existing modal
+
+            const closeButton = showClose ? `<button id="modal-close-btn" class="absolute top-4 right-4 text-gray-500 hover:text-gray-800">&times;</button>` : '';
+
+            modal = document.createElement('div');
+            modal.id = 'app-modal';
+            modal.className = "fixed inset-0 bg-black bg-opacity-75 flex justify-center items-center z-50 p-4";
+            modal.innerHTML = `
+                <div class="bg-white rounded-lg shadow-2xl w-full max-w-md p-6 relative animate-fade-in">
+                    ${closeButton}
+                    <h3 class="text-2xl font-bold mb-4">${title}</h3>
+                    <div id="modal-content">${content}</div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+
+            if (showClose) {
+                document.getElementById('modal-close-btn').addEventListener('click', () => {
+                    modal.remove();
+                });
+            }
+        }
+
+        function showToast(message, type = 'success') {
+            const bgColor = type === 'success' ? 'bg-green-500' : 'bg-red-500';
+            const toast = document.createElement('div');
+            toast.className = `fixed bottom-4 right-4 ${bgColor} text-white px-6 py-3 rounded-lg shadow-lg animate-fade-in z-50`;
+            toast.textContent = message;
+            document.body.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add('animate-fade-out');
+                toast.addEventListener('animationend', () => toast.remove());
+            }, 3000);
+        }
+
+        // --- GLOBAL CLICK HANDLER ---
+        async function handleGlobalClick(e) {
+            // FIX: Call initAudio() on the first user click
+            await initAudio();
+
+            const target = e.target.closest('button');
+            if (!target) return;
+
+            // Navigation
+            if (target.dataset.view) {
+                renderView(target.dataset.view, target.dataset.id);
+            }
+
+            // Logout
+            if (target.id === 'logout-btn') {
+                app.currentUser = null;
+                sessionStorage.removeItem('eventAppUser');
+                renderView('login');
+            }
+
+            // Login
+            if (target.id === 'login-btn') {
+                await handleLogin();
+            }
+
+            // Admin: User Management
+            if (target.id === 'create-user-btn') {
+                await handleCreateUser();
+            }
+            if (target.dataset.action === 'delete-user') {
+                // Using custom modal instead of confirm()
+                showModal('Confirm Deletion',
+                    '<p class="text-gray-600 mb-4">Are you sure you want to delete this user? This cannot be undone.</p>' +
+                    '<div class="flex justify-end gap-2">' +
+                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
+                    `<button id="modal-confirm-delete-user" data-id="${target.dataset.id}" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Delete</button>` +
+                    '</div>',
+                    true);
+            }
+            if (target.id === 'modal-confirm-delete-user') {
+                await handleDeleteUser(target.dataset.id);
+                document.getElementById('app-modal')?.remove();
+            }
+            if (target.id === 'modal-cancel-btn') {
+                document.getElementById('app-modal')?.remove();
+            }
+
+            // Admin: Test Creation
+            if (target.id === 'add-question-btn') {
+                addQuestionField();
+            }
+            if (target.dataset.action === 'remove-question') {
+                target.closest('.question-field').remove();
+            }
+            if (target.id === 'save-test-btn') {
+                await handleSaveTest();
+            }
+            if (target.dataset.action === 'edit-test') {
+                await loadTestForEditing(target.dataset.id);
+            }
+            if (target.dataset.action === 'delete-test') {
+                showModal('Confirm Deletion',
+                    '<p class="text-gray-600 mb-4">Are you sure you want to delete this test? This will delete all associated user results.</p>' +
+                    '<div class="flex justify-end gap-2">' +
+                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
+                    `<button id="modal-confirm-delete-test" data-id="${target.dataset.id}" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Delete</button>` +
+                    '</div>',
+                    true);
+            }
+            if (target.id === 'modal-confirm-delete-test') {
+                await handleDeleteTest(target.dataset.id);
+                document.getElementById('app-modal')?.remove();
+            }
+
+            // Admin: Test Assignment
+            if (target.id === 'assign-test-btn') {
+                await handleAssignTest();
+            }
+
+            // Admin: Results
+            if (target.dataset.action === 'view-test-results') {
+                await loadTestResults(target.dataset.id);
+            }
+            if (target.dataset.action === 'launch-leaderboard') {
+                showModal('Confirm Launch',
+                    `<p class="text-gray-600 mb-4">Are you sure you want to launch the leaderboard for "${target.dataset.title}"? This will make results public to users.</p>` +
+                    '<div class="flex justify-end gap-2">' +
+                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
+                    `<button id="modal-confirm-launch" data-id="${target.dataset.id}" class="px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600">Launch</button>` +
+                    '</div>',
+                    true);
+            }
+            if (target.id === 'modal-confirm-launch') {
+                await handleLaunchLeaderboard(target.dataset.id);
+                document.getElementById('app-modal')?.remove();
+            }
+
+            // User: Test Taking
+            if (target.dataset.action === 'start-test') {
+                await handleStartTest(target.dataset.id, target.dataset.testid);
+            }
+            if (target.id === 'submit-test-btn') {
+                showModal('Confirm Submission',
+                    '<p class="text-gray-600 mb-4">Are you sure you want to submit your test?</p>' +
+                    '<div class="flex justify-end gap-2">' +
+                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
+                    '<button id="modal-confirm-submit" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Submit</button>' +
+                    '</div>',
+                    true);
+            }
+            if (target.id === 'modal-confirm-submit') {
+                await handleSubmitTest(true); // Forced submit
+                document.getElementById('app-modal')?.remove();
+            }
+        }
+
+        // --- LOGIN LOGIC ---
+        function renderLoginView() {
+            return `
+                <div class="flex items-center justify-center min-h-screen bg-gray-100">
+                    <div class="w-full max-w-md p-8 space-y-6 bg-white rounded-lg shadow-xl">
+                        <h2 class="text-3xl font-bold text-center text-gray-800">Event App Login</h2>
+                        <!-- IMPORTANT SECURITY WARNING -->
+                        <div class="p-3 text-sm text-yellow-800 bg-yellow-100 rounded-lg">
+                            <strong>Demo Mode:</strong> This app uses a non-secure login system for demonstration. Do not use real passwords.
+                            <br><strong>Admin:</strong> admin / admin
+                        </div>
+                        <div id="login-error" class="hidden p-3 text-red-700 bg-red-100 rounded-lg"></div>
+                        <form id="login-form" class="space-y-4">
+                            <div>
+                                <label for="username" class="block text-sm font-medium text-gray-700">Username</label>
+                                <input id="username" name="username" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="admin">
+                            </div>
+                            <div>
+                                <label for="password" class="block text-sm font-medium text-gray-700">Password</label>
+                                <input id="password" name="password" type="password" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="admin">
+                            </div>
+                            <button id="login-btn" type="button" class="w-full px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition duration-200">
+                                Login
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function handleLogin() {
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+            const errorDiv = document.getElementById('login-error');
+            errorDiv.classList.add('hidden');
+
+            if (!username || !password) {
+                errorDiv.textContent = 'Please enter username and password.';
+                errorDiv.classList.remove('hidden');
+                return;
+            }
+
+            // Hardcoded Admin Login
+            if (username === 'admin' && password === 'admin') {
+                console.log('Admin login successful');
+                app.currentUser = { id: 'admin', username: 'admin', role: 'admin', displayName: 'Administrator' };
+                sessionStorage.setItem('eventAppUser', JSON.stringify(app.currentUser));
+                renderView('adminDashboard');
+                return;
+            }
+
+            // Custom User Login
+            try {
+                const usersRef = collection(app.db, paths.users());
+                const q = query(usersRef, where("username", "==", username), where("password", "==", password));
+                const querySnapshot = await getDocs(q);
+
+                if (querySnapshot.empty) {
+                    errorDiv.textContent = 'Invalid username or password.';
+                    errorDiv.classList.remove('hidden');
+                } else {
+                    const userDoc = querySnapshot.docs[0];
+                    console.log('User login successful:', userDoc.data().username);
+                    app.currentUser = {
+                        id: userDoc.id,
+                        role: 'user',
+                        ...userDoc.data()
+                    };
+                    sessionStorage.setItem('eventAppUser', JSON.stringify(app.currentUser));
+                    renderView('userDashboard');
+                }
+            } catch (e) {
+                console.error("Login Error:", e);
+                errorDiv.textContent = 'An error occurred during login.';
+                errorDiv.classList.remove('hidden');
+            }
+        }
+
+        // --- ADMIN: DASHBOARD ---
+        function renderAdminDashboard() {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('admin')}
+                    <div class="bg-white p-8 rounded-lg shadow-xl">
+                        <h1 class="text-4xl font-bold text-gray-800 mb-6">Admin Dashboard</h1>
+                        <p class="text-lg text-gray-600 mb-8">Welcome, ${app.currentUser.displayName}.</p>
+                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                            <div class="bg-blue-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
+                                <h3 class="text-2xl font-semibold text-blue-800 mb-3">User Management</h3>
+                                <p class="text-blue-600 mb-4">Create, view, and delete user accounts.</p>
+                                <button data-view="adminUserManagement" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition">Go to Users</button>
+                            </div>
+                            <div class="bg-green-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
+                                <h3 class="text-2xl font-semibold text-green-800 mb-3">Test Creator</h3>
+                                <p class="text-green-600 mb-4">Design new tests with MCQs, timers, and interruptions.</p>
+                                <button data-view="adminTestCreation" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition">Create Test</button>
+                            </div>
+                            <div class="bg-yellow-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
+                                <h3 class="text-2xl font-semibold text-yellow-800 mb-3">Test Assignment</h3>
+                                <p class="text-yellow-600 mb-4">Assign your created tests to specific users.</p>
+                                <button data-view="adminTestAssignment" class="px-4 py-2 bg-yellow-600 text-white rounded-lg hover:bg-yellow-700 transition">Assign Tests</button>
+                            </div>
+                            <div class="bg-purple-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
+                                <h3 class="text-2xl font-semibold text-purple-800 mb-3">View Results</h3>
+                                <p class="text-purple-600 mb-4">Check scores, review answers, and launch leaderboards.</p>
+                                <button data-view="adminResults" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition">View Results</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // --- ADMIN: USER MANAGEMENT ---
+        function renderAdminUserManagement() {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('admin')}
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Create User Form -->
+                        <div class="lg:col-span-1 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Create New User</h2>
+                            <form id="create-user-form" class="space-y-4">
+                                <div>
+                                    <label for="new-display-name" class="block text-sm font-medium text-gray-700">Display Name</label>
+                                    <input id="new-display-name" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                                <div>
+                                    <label for="new-username" class="block text-sm font-medium text-gray-700">Username</label>
+                                    <input id="new-username" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                </div>
+                                <div>
+                                    <label for="new-password" class="block text-sm font-medium text-gray-700">Password</label>
+                                    <input id="new-password" type="password" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                    <p class="text-xs text-yellow-600 mt-1">Warning: Passwords are stored in plain text for this demo.</p>
+                                </div>
+                                <button id="create-user-btn" type="button" class="w-full px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition">
+                                    Create User
+                                </button>
+                            </form>
+                        </div>
+                        <!-- User List -->
+                        <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Existing Users</h2>
+                            <div id="user-list-container" class="space-y-3 max-h-96 overflow-y-auto">
+                                ${getLoadingSpinner()}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadUsersForAdmin() {
+            try {
+                const usersRef = collection(app.db, paths.users());
+                const q = query(usersRef); // Add orderBy if needed, but requires index
+
+                onSnapshot(q, (querySnapshot) => {
+                    const container = document.getElementById('user-list-container');
+                    if (querySnapshot.empty) {
+                        container.innerHTML = '<p class="text-gray-500">No users found.</p>';
+                        return;
+                    }
+                    container.innerHTML = querySnapshot.docs.map(doc => `
+                        <div class="flex justify-between items-center p-3 bg-gray-50 rounded-lg border">
+                            <div>
+                                <p class="font-semibold text-gray-700">${doc.data().displayName}</p>
+                                <p class="text-sm text-gray-500">@${doc.data().username}</p>
+                            </div>
+                            <button data-action="delete-user" data-id="${doc.id}" class="px-3 py-1 bg-red-500 text-white text-sm rounded-lg hover:bg-red-600 transition">&times; Delete</button>
+                        </div>
+                    `).join('');
+                }, (error) => {
+                    console.error("Error loading users:", error);
+                    // FIX: Check if container exists before setting innerHTML
+                    const container = document.getElementById('user-list-container');
+                    if (container) container.innerHTML = '<p class="text-red-500">Error loading users.</p>';
+                });
+
+            } catch (e) {
+                console.error("Error setting up user snapshot:", e);
+                // FIX: Check if container exists before setting innerHTML
+                const container = document.getElementById('user-list-container');
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading users.</p>';
+            }
+        }
+
+        async function handleCreateUser() {
+            const displayName = document.getElementById('new-display-name').value;
+            const username = document.getElementById('new-username').value;
+            const password = document.getElementById('new-password').value;
+
+            if (!displayName || !username || !password) {
+                showToast('All fields are required.', 'error');
+                return;
+            }
+
+            try {
+                // Check if username already exists
+                const usersRef = collection(app.db, paths.users());
+                const q = query(usersRef, where("username", "==", username));
+                const existing = await getDocs(q);
+
+                if (!existing.empty) {
+                    showToast('Username already exists.', 'error');
+                    return;
+                }
+
+                // Create new user
+                await addDoc(usersRef, {
+                    displayName,
+                    username,
+                    password, // Again, BAD security practice.
+                    role: 'user'
+                });
+
+                showToast('User created successfully!', 'success');
+                document.getElementById('create-user-form').reset();
+
+            } catch (e) {
+                console.error("Error creating user:", e);
+                showToast('Error creating user.', 'error');
+            }
+        }
+
+        async function handleDeleteUser(id) {
+            try {
+                await deleteDoc(doc(app.db, paths.userDoc(id)));
+                showToast('User deleted.', 'success');
+                // The onSnapshot listener will update the list automatically
+            } catch (e) {
+                console.error("Error deleting user:", e);
+                showToast('Error deleting user.', 'error');
+            }
+        }
+
+        // --- ADMIN: TEST CREATION ---
+        function renderAdminTestCreation(testToEdit = null) {
+            const isEditing = testToEdit !== null;
+            const questionsHtml = isEditing
+                ? JSON.parse(testToEdit.questions).map((q, i) => getQuestionField(i, q)).join('')
+                : getQuestionField(0);
+
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('admin')}
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Create Test Form -->
+                        <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-3xl font-bold text-gray-800 mb-6">${isEditing ? 'Edit Test' : 'Create New Test'}</h2>
+                            <form id="create-test-form" class="space-y-6">
+                                <input type="hidden" id="test-id" value="${isEditing ? testToEdit.id : ''}">
+                                <div>
+                                    <label for="test-title" class="block text-sm font-medium text-gray-700">Test Title</label>
+                                    <input id="test-title" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="${isEditing ? testToEdit.title : ''}">
+                                </div>
+                                
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div>
+                                        <label for="test-duration" class="block text-sm font-medium text-gray-700">Overall Duration (minutes)</label>
+                                        <input id="test-duration" type="number" min="1" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="${isEditing ? testToEdit.overallDurationMinutes : '30'}">
+                                    </div>
+                                    <div>
+                                        <label for="test-interval" class="block text-sm font-medium text-gray-700">Interruption Interval (minutes)</label>
+                                        <input id="test-interval" type="number" min="1" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="${isEditing ? testToEdit.wheelIntervalMinutes : '5'}">
+                                    </div>
+                                </div>
+                                
+                                <!-- Wheel Options (Static for this demo) -->
+                                <div>
+                                    <label class="block text-sm font-medium text-gray-700">Picker Wheel Options</label>
+                                    <p class="text-sm text-gray-500 mt-1">For this demo, options are fixed: "Bonus Points!", "Time Penalty!", "Just a Break!".</p>
+                                </div>
+
+                                <!-- Questions Container -->
+                                <h3 class="text-xl font-semibold text-gray-700 pt-4 border-t">Questions</h3>
+                                <div id="questions-container" class="space-y-6">
+                                    ${questionsHtml}
+                                </div>
+                                
+                                <div class="flex justify-between items-center">
+                                    <button id="add-question-btn" type="button" class="px-4 py-2 font-semibold text-white bg-green-600 rounded-lg shadow-md hover:bg-green-700 transition">
+                                        + Add Question
+                                    </button>
+                                    <button id="save-test-btn" type="button" class="px-6 py-3 font-bold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 transition">
+                                        ${isEditing ? 'Update Test' : 'Save Test'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                        <!-- Existing Tests List -->
+                        <div class="lg:col-span-1 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Existing Tests</h2>
+                            <div id="test-list-container" class="space-y-3 max-h-[600px] overflow-y-auto">
+                                ${getLoadingSpinner()}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function getQuestionField(index, data = null) {
+            return `
+                <div class="question-field p-4 border border-gray-200 rounded-lg bg-gray-50 space-y-3">
+                    <div class="flex justify-between items-center">
+                        <label class="block text-lg font-semibold text-gray-700">Question ${index + 1}</label>
+                        ${index > 0 ? '<button type="button" data-action="remove-question" class="text-red-500 hover:text-red-700 font-medium">&times; Remove</button>' : ''}
+                    </div>
+                    
+                    <textarea placeholder="Question Text" required class="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">${data ? data.q : ''}</textarea>
+                    
+                    ${[0, 1, 2, 3].map(optIndex => `
+                        <div class="flex items-center gap-2">
+                            <input type="radio" name="answer_${index}" value="${optIndex}" ${data && data.ans === optIndex ? 'checked' : ''} required class="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300">
+                            <input type="text" placeholder="Option ${optIndex + 1}" required class="w-full px-3 py-2 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="${data ? data.opts[optIndex] : ''}">
+                        </div>
+                    `).join('')}
+                    
+                    <div>
+                        <label class="text-sm font-medium text-gray-700">Marks</label>
+                        <input type="number" placeholder="Marks" min="1" value="${data ? data.marks : '1'}" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    </div>
+                </div>
+            `;
+        }
+
+        function addQuestionField() {
+            const container = document.getElementById('questions-container');
+            const index = container.children.length;
+            container.insertAdjacentHTML('beforeend', getQuestionField(index));
+        }
+
+        async function handleSaveTest() {
+            const testId = document.getElementById('test-id').value;
+            const title = document.getElementById('test-title').value;
+            const overallDurationMinutes = parseInt(document.getElementById('test-duration').value, 10);
+            const wheelIntervalMinutes = parseInt(document.getElementById('test-interval').value, 10);
+
+            if (!title || isNaN(overallDurationMinutes) || isNaN(wheelIntervalMinutes)) {
+                showToast('Please fill in all test details.', 'error');
+                return;
+            }
+
+            const questions = [];
+            const questionFields = document.querySelectorAll('.question-field');
+
+            if (questionFields.length === 0) {
+                showToast('Please add at least one question.', 'error');
+                return;
+            }
+
+            for (let i = 0; i < questionFields.length; i++) {
+                const field = questionFields[i];
+                const q = field.querySelector('textarea').value;
+                const opts = Array.from(field.querySelectorAll('input[type="text"]')).map(input => input.value);
+                const ansRadio = field.querySelector(`input[name="answer_${i}"]:checked`);
+                const marks = parseInt(field.querySelector('input[type="number"]').value, 10);
+
+                if (!q || opts.some(opt => !opt) || !ansRadio || isNaN(marks)) {
+                    showToast(`Please complete all fields for Question ${i + 1}.`, 'error');
+                    return;
+                }
+
+                questions.push({
+                    q,
+                    opts,
+                    ans: parseInt(ansRadio.value, 10),
+                    marks
+                });
+            }
+
+            const testData = {
+                title,
+                overallDurationMinutes,
+                wheelIntervalMinutes,
+                wheelOptions: ["Bonus Points!", "Time Penalty!", "Just a Break!"], // Static
+                questions: JSON.stringify(questions),
+                isLaunched: false
+            };
+
+            try {
+                if (testId) {
+                    // Update existing test
+                    await setDoc(doc(app.db, paths.testDoc(testId)), testData, { merge: true });
+                    showToast('Test updated successfully!', 'success');
+                } else {
+                    // Create new test
+                    await addDoc(collection(app.db, paths.tests()), testData);
+                    showToast('Test created successfully!', 'success');
+                }
+                renderView('adminTestCreation'); // Re-render to clear form and update list
+            } catch (e) {
+                console.error('Error saving test:', e);
+                showToast('Error saving test.', 'error');
+            }
+        }
+
+        async function loadTestsForAdmin() {
+            try {
+                const testsRef = collection(app.db, paths.tests());
+                onSnapshot(testsRef, (querySnapshot) => {
+                    const container = document.getElementById('test-list-container');
+                    if (!container) return; // View might have changed
+                    if (querySnapshot.empty) {
+                        container.innerHTML = '<p class="text-gray-500">No tests found.</p>';
+                        return;
+                    }
+                    container.innerHTML = querySnapshot.docs.map(doc => `
+                        <div class="p-3 bg-gray-50 rounded-lg border">
+                            <p class="font-semibold text-gray-700">${doc.data().title}</p>
+                            <p class="text-sm text-gray-500">${doc.data().questions ? JSON.parse(doc.data().questions).length : 0} Questions</p>
+                            <div class="flex gap-2 mt-2">
+                                <button data-action="edit-test" data-id="${doc.id}" class="px-3 py-1 bg-blue-500 text-white text-sm rounded-lg hover:bg-blue-600 transition">Edit</button>
+                                <button data-action="delete-test" data-id="${doc.id}" class="px-3 py-1 bg-red-500 text-white text-sm rounded-lg hover:bg-red-600 transition">Delete</button>
+                            </div>
+                        </div>
+                    `).join('');
+                }, (error) => {
+                    console.error("Error loading tests:", error);
+                    // FIX: Check if container exists
+                    const container = document.getElementById('test-list-container');
+                    if (container) container.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+                });
+            } catch (e) {
+                console.error("Error setting up test snapshot:", e);
+                // FIX: Check if container exists
+                const container = document.getElementById('test-list-container');
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+            }
+        }
+
+        async function loadTestForEditing(id) {
+            try {
+                const testDoc = await getDoc(doc(app.db, paths.testDoc(id)));
+                if (testDoc.exists()) {
+                    renderView('adminTestCreation', { id: testDoc.id, ...testDoc.data() });
+                } else {
+                    showToast('Test not found.', 'error');
+                }
+            } catch (e) {
+                console.error('Error loading test for editing:', e);
+                showToast('Error loading test.', 'error');
+            }
+        }
+
+        async function handleDeleteTest(id) {
+            try {
+                // TODO: Also delete associated userTests and results
+                await deleteDoc(doc(app.db, paths.testDoc(id)));
+                showToast('Test deleted.', 'success');
+                // List will update via snapshot
+            } catch (e) {
+                console.error('Error deleting test:', e);
+                showToast('Error deleting test.', 'error');
+            }
+        }
+
+        // --- ADMIN: TEST ASSIGNMENT ---
+        function renderAdminTestAssignment() {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('admin')}
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Assignment Form -->
+                        <div class="lg:col-span-1 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Assign Test to Users</h2>
+                            <form id="assign-test-form" class="space-y-4">
+                                <div>
+                                    <label for="select-test" class="block text-sm font-medium text-gray-700">Select Test</label>
+                                    <select id="select-test" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                        <option value="">Loading tests...</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-sm font-medium text-gray-700">Select Users</label>
+                                    <div id="select-users-container" class="mt-1 p-3 border border-gray-300 rounded-lg max-h-60 overflow-y-auto bg-gray-50 space-y-2">
+                                        <p>Loading users...</p>
+                                    </div>
+                                </div>
+                                <button id="assign-test-btn" type="button" class="w-full px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 transition">
+                                    Assign Test
+                                </button>
+                            </form>
+                        </div>
+                        <!-- Assigned Tests List -->
+                        <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Current Assignments</h2>
+                            <div id="assigned-list-container" class="space-y-3 max-h-[500px] overflow-y-auto">
+                                ${getLoadingSpinner()}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadTestsAndUsersForAssignment() {
+            // Load tests
+            try {
+                const testsRef = collection(app.db, paths.tests());
+                const querySnapshot = await getDocs(testsRef);
+                const testSelect = document.getElementById('select-test');
+                if (querySnapshot.empty) {
+                    testSelect.innerHTML = '<option value="">No tests created</option>';
+                } else {
+                    testSelect.innerHTML = querySnapshot.docs.map(doc =>
+                        `<option value="${doc.id}">${doc.data().title}</option>`
+                    ).join('');
+                }
+            } catch (e) {
+                console.error('Error loading tests for assignment:', e);
+            }
+
+            // Load users
+            try {
+                const usersRef = collection(app.db, paths.users());
+                const querySnapshot = await getDocs(usersRef);
+                const userContainer = document.getElementById('select-users-container');
+                if (querySnapshot.empty) {
+                    userContainer.innerHTML = '<p>No users created</p>';
+                } else {
+                    userContainer.innerHTML = querySnapshot.docs.map(doc => `
+                        <label class="flex items-center p-2 rounded-lg hover:bg-gray-100 transition">
+                            <input type="checkbox" value="${doc.id}" data-username="${doc.data().username}" class="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded mr-2">
+                            <span>${doc.data().displayName} (@${doc.data().username})</span>
+                        </label>
+                    `).join('');
+                }
+            } catch (e) {
+                console.error('Error loading users for assignment:', e);
+            }
+
+            // Load current assignments
+            loadCurrentAssignments();
+        }
+
+        async function loadCurrentAssignments() {
+            const container = document.getElementById('assigned-list-container');
+            try {
+                const q = query(collection(app.db, paths.userTests()));
+                onSnapshot(q, (querySnapshot) => {
+                    if (!container) return; // Check if container still exists
+                    if (querySnapshot.empty) {
+                        container.innerHTML = '<p class="text-gray-500">No tests assigned yet.</p>';
+                        return;
+                    }
+                    // We need to fetch test/user names, this will be slow but is needed
+                    // In a real app, you'd denormalize this data.
+                    const promises = querySnapshot.docs.map(async (d) => {
+                        const data = d.data();
+                        const testDoc = await getDoc(doc(app.db, paths.testDoc(data.testId)));
+                        const userDoc = await getDoc(doc(app.db, paths.userDoc(data.userId)));
+                        return {
+                            id: d.id,
+                            ...data,
+                            testTitle: testDoc.exists() ? testDoc.data().title : 'Deleted Test',
+                            userName: userDoc.exists() ? userDoc.data().displayName : 'Deleted User'
+                        };
+                    });
+
+                    Promise.all(promises).then(assignments => {
+                        // Sort or group assignments
+                        const assignmentsByTest = assignments.reduce((acc, a) => {
+                            if (!acc[a.testId]) {
+                                acc[a.testId] = { title: a.testTitle, users: [] };
+                            }
+                            acc[a.testId].users.push(a);
+                            return acc;
+                        }, {});
+
+                        container.innerHTML = Object.values(assignmentsByTest).map(group => `
+                            <div class="p-4 border rounded-lg bg-gray-50">
+                                <h3 class="font-bold text-lg text-gray-800">${group.title}</h3>
+                                <ul class="list-disc list-inside pl-2 mt-2 space-y-1">
+                                    ${group.users.map(a => `
+                                        <li class="text-gray-600">
+                                            ${a.userName} - <span class="font-semibold ${a.status === 'completed' ? 'text-green-600' : 'text-yellow-600'}">${a.status}</span>
+                                            ${a.status === 'completed' ? `(Score: ${a.score != null ? a.score : 0})` : ''}
+                                        </li>
+                                    `).join('')}
+                                </ul>
+                            </div>
+                        `).join('');
+                    });
+
+                }, (error) => {
+                    console.error('Error loading assignments:', error);
+                    if (container) container.innerHTML = '<p class="text-red-500">Error loading assignments.</p>';
+                });
+
+            } catch (e) {
+                console.error('Error setting up assignment snapshot:', e);
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading assignments.</p>';
+            }
+        }
+
+        async function handleAssignTest() {
+            const testId = document.getElementById('select-test').value;
+            const selectedUsers = Array.from(document.querySelectorAll('#select-users-container input[type="checkbox"]:checked'));
+
+            if (!testId || selectedUsers.length === 0) {
+                showToast('Please select a test and at least one user.', 'error');
+                return;
+            }
+
+            try {
+                for (const userCheckbox of selectedUsers) {
+                    const userId = userCheckbox.value;
+
+                    // Check if this assignment already exists
+                    const q = query(collection(app.db, paths.userTests()),
+                        where("userId", "==", userId),
+                        where("testId", "==", testId));
+                    const existing = await getDocs(q);
+
+                    if (existing.empty) {
+                        await addDoc(collection(app.db, paths.userTests()), {
+                            userId,
+                            testId,
+                            status: 'pending', // 'pending', 'started', 'completed'
+                            startTime: null,
+                            score: 0,
+                            answers: JSON.stringify([])
+                        });
+                    } else {
+                        console.log(`Test ${testId} already assigned to user ${userId}`);
+                    }
+                }
+                showToast('Test(s) assigned successfully!', 'success');
+                // Clear selection
+                selectedUsers.forEach(cb => cb.checked = false);
+                // List will update via snapshot
+            } catch (e) {
+                console.error('Error assigning test:', e);
+                showToast('Error assigning test.', 'error');
+            }
+        }
+
+        // --- ADMIN: RESULTS & LEADERBOARD ---
+        function renderAdminResults() {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('admin')}
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Test List -->
+                        <div class="lg:col-span-1 bg-white p-6 rounded-lg shadow-xl">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Select Test</h2>
+                            <div id="test-results-list" class="space-y-3 max-h-[500px] overflow-y-auto">
+                                ${getLoadingSpinner()}
+                            </div>
+                        </div>
+                        <!-- Results Display -->
+                        <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-xl min-h-[400px]">
+                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Test Results</h2>
+                            <div id="results-display-container">
+                                <p class="text-gray-500">Select a test from the left to view results.</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadTestsForResults() {
+            const container = document.getElementById('test-results-list');
+            try {
+                const testsRef = collection(app.db, paths.tests());
+                onSnapshot(testsRef, (querySnapshot) => {
+                    if (!container) return; // Check if container still exists
+                    if (querySnapshot.empty) {
+                        container.innerHTML = '<p class="text-gray-500">No tests found.</p>';
+                        return;
+                    }
+                    container.innerHTML = querySnapshot.docs.map(doc => `
+                        <div class="p-4 border rounded-lg bg-gray-50 hover:bg-gray-100">
+                            <p class="font-semibold text-gray-700">${doc.data().title}</p>
+                            <div class="flex gap-2 mt-2">
+                                <button data-action="view-test-results" data-id="${doc.id}" class="px-3 py-1 bg-blue-500 text-white text-sm rounded-lg hover:bg-blue-600 transition">View Results</button>
+                                <button data-action="launch-leaderboard" data-id="${doc.id}" data-title="${doc.data().title}" class="px-3 py-1 ${doc.data().isLaunched ? 'bg-gray-400' : 'bg-green-500 hover:bg-green-600'} text-white text-sm rounded-lg transition" ${doc.data().isLaunched ? 'disabled' : ''}>
+                                    ${doc.data().isLaunched ? 'Launched' : 'Launch Leaderboard'}
+                                </button>
+                            </div>
+                        </div>
+                    `).join('');
+                }, (error) => {
+                    console.error('Error loading tests:', error);
+                    if (container) container.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+                });
+            } catch (e) {
+                console.error('Error setting up test snapshot:', e);
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+            }
+        }
+
+        async function loadTestResults(testId) {
+            const container = document.getElementById('results-display-container');
+            container.innerHTML = getLoadingSpinner();
+            try {
+                // 1. Get all 'userTests' for this 'testId'
+                const q = query(collection(app.db, paths.userTests()),
+                    where("testId", "==", testId),
+                    where("status", "==", "completed"));
+
+                const querySnapshot = await getDocs(q);
+
+                if (querySnapshot.empty) {
+                    container.innerHTML = '<p class="text-gray-500">No completed results found for this test.</p>';
+                    return;
+                }
+
+                // 2. Fetch user names for each result
+                const resultsPromises = querySnapshot.docs.map(async (d) => {
+                    const data = d.data();
+                    const userDoc = await getDoc(doc(app.db, paths.userDoc(data.userId)));
+                    return {
+                        ...data,
+                        userName: userDoc.exists() ? userDoc.data().displayName : 'Deleted User'
+                    };
+                });
+
+                const results = await Promise.all(resultsPromises);
+
+                // Sort by score (highest first)
+                results.sort((a, b) => b.score - a.score);
+
+                container.innerHTML = `
+                    <table class="w-full min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rank</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">User</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Score</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            ${results.map((r, index) => `
+                                <tr>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${index + 1}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${r.userName}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm font-semibold text-blue-600">${r.score != null ? r.score : 0}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-green-600">${r.status}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                `;
+
+            } catch (e) {
+                console.error('Error loading test results:', e);
+                // FIX: Check if container exists
+                const container = document.getElementById('results-display-container');
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading results.</p>';
+            }
+        }
+
+        async function handleLaunchLeaderboard(testId) {
+            try {
+                await updateDoc(doc(app.db, paths.testDoc(testId)), {
+                    isLaunched: true
+                });
+                showToast('Leaderboard launched!', 'success');
+                // The button will update via the onSnapshot listener
+            } catch (e) {
+                console.error('Error launching leaderboard:', e);
+                showToast('Error launching leaderboard.', 'error');
+            }
+        }
+
+        // --- USER: DASHBOARD ---
+        function renderUserDashboard() {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('user')}
+                    <div class="bg-white p-8 rounded-lg shadow-xl">
+                        <h1 class="text-3xl font-bold text-gray-800 mb-6">Your Tests</h1>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <!-- Pending Tests -->
+                            <div>
+                                <h2 class="text-2xl font-semibold text-gray-700 mb-4 border-b pb-2">Pending Tests</h2>
+                                <div id="pending-tests-container" class="space-y-4">
+                                    ${getLoadingSpinner()}
+                                </div>
+                            </div>
+                            <!-- Completed Tests -->
+                            <div>
+                                <h2 class="text-2xl font-semibold text-gray-700 mb-4 border-b pb-2">Completed Tests</h2>
+                                <div id="completed-tests-container" class="space-y-4">
+                                    <p class="text-gray-500">No completed tests yet.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadUserTests() {
+            const pendingContainer = document.getElementById('pending-tests-container');
+            const completedContainer = document.getElementById('completed-tests-container');
+
+            // FIX: Check if containers exist
+            if (!pendingContainer || !completedContainer) {
+                console.warn('User dashboard elements not found. View may have changed.');
+                return;
+            }
+
+            pendingContainer.innerHTML = getLoadingSpinner();
+            completedContainer.innerHTML = '';
+
+            try {
+                const q = query(collection(app.db, paths.userTests()), where("userId", "==", app.currentUser.id));
+
+                onSnapshot(q, async (querySnapshot) => {
+                    // FIX: Check if containers exist *inside* snapshot
+                    const pendingContainer = document.getElementById('pending-tests-container');
+                    const completedContainer = document.getElementById('completed-tests-container');
+                    if (!pendingContainer || !completedContainer) return;
+
+
+                    if (querySnapshot.empty) {
+                        pendingContainer.innerHTML = '<p class="text-gray-500">You have no tests assigned.</p>';
+                        return;
+                    }
+
+                    const testPromises = querySnapshot.docs.map(async (d) => {
+                        const userTest = { id: d.id, ...d.data() };
+                        const testDoc = await getDoc(doc(app.db, paths.testDoc(userTest.testId)));
+                        return { userTest, test: testDoc.exists() ? { id: testDoc.id, ...testDoc.data() } : null };
+                    });
+
+                    const allTests = await Promise.all(testPromises);
+
+                    const pendingHtml = [];
+                    const completedHtml = [];
+
+                    for (const { userTest, test } of allTests) {
+                        if (!test) continue; // Skip if test was deleted
+
+                        if (userTest.status === 'pending' || userTest.status === 'started') {
+                            const isStarted = userTest.status === 'started';
+                            const remainingTime = isStarted ? (userTest.startTime + test.overallDurationMinutes * 60000) - Date.now() : -1;
+
+                            if (isStarted && remainingTime <= 0) {
+                                // Test expired, auto-submit (or mark as expired)
+                                // For simplicity, we'll just show it as 'pending' but disabled if time is up
+                                // A real app would have a server-side function to handle this.
+                                console.log(`Test ${test.title} expired.`);
+                                // Let's auto-submit it here if we find it
+                                await handleSubmitTest(false, userTest.id); // non-forced submit
+                                // it will re-appear in completed on next snapshot
+                            } else {
+                                pendingHtml.push(`
+                                    <div class="p-4 border rounded-lg shadow-sm bg-blue-50">
+                                        <h3 class="text-xl font-bold text-blue-800">${test.title}</h3>
+                                        <p class="text-blue-600 mt-1">${test.questions ? JSON.parse(test.questions).length : 0} Questions, ${test.overallDurationMinutes} Minutes</p>
+                                        <button data-action="${isStarted ? 'start-test' : 'start-test'}" data-id="${userTest.id}" data-testid="${test.id}" class="mt-4 px-4 py-2 font-semibold text-white ${isStarted ? 'bg-yellow-500 hover:bg-yellow-600' : 'bg-green-600 hover:bg-green-700'} rounded-lg shadow transition">
+                                            ${isStarted ? 'Resume Test' : 'Start Test'}
+                                        </button>
+                                    </div>
+                                `);
+                            }
+                        } else if (userTest.status === 'completed') {
+                            completedHtml.push(`
+                                <div class="p-4 border rounded-lg shadow-sm bg-gray-50">
+                                    <div class="flex justify-between items-center">
+                                        <h3 class="text-xl font-bold text-gray-800">${test.title}</h3>
+                                        <span class="px-3 py-1 bg-green-200 text-green-800 rounded-full text-sm font-semibold">Score: ${userTest.score != null ? userTest.score : 0}</span>
+                                    </div>
+                                    ${test.isLaunched ? `
+                                        <button data-view="leaderboard" data-id="${test.id}" class="mt-3 px-3 py-1 bg-purple-500 text-white text-sm rounded-lg hover:bg-purple-600 transition">
+                                            View Leaderboard
+                                        </button>
+                                    ` : `
+                                        <p class="text-sm text-gray-500 mt-2">Leaderboard has not been launched yet.</p>
+                                    `}
+                                </div>
+                            `);
+                        }
+                    }
+
+                    pendingContainer.innerHTML = pendingHtml.length ? pendingHtml.join('') : '<p class="text-gray-500">No pending tests.</p>';
+                    completedContainer.innerHTML = completedHtml.length ? completedHtml.join('') : '<p class="text-gray-500">No completed tests.</p>';
+
+                }, (error) => {
+                    console.error('Error loading user tests:', error);
+                    // FIX: Check if containers exist
+                    const pendingContainer = document.getElementById('pending-tests-container');
+                    const completedContainer = document.getElementById('completed-tests-container');
+                    if (pendingContainer) pendingContainer.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+                    if (completedContainer) completedContainer.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+                });
+
+            } catch (e) {
+                console.error('Error setting up user test snapshot:', e);
+                if (pendingContainer) pendingContainer.innerHTML = '<p class="text-red-500">Error loading tests.</p>';
+            }
+        }
+
+        // --- USER: TEST TAKING ---
+        async function handleStartTest(userTestId, testId) {
+            try {
+                // 1. Get UserTest doc
+                const userTestRef = doc(app.db, paths.userTestDoc(userTestId));
+                const userTestDoc = await getDoc(userTestRef);
+                if (!userTestDoc.exists()) {
+                    showToast('Test assignment not found.', 'error');
+                    return;
+                }
+                const userTest = { id: userTestDoc.id, ...userTestDoc.data() };
+
+                // 2. Get Test doc
+                const testDoc = await getDoc(doc(app.db, paths.testDoc(testId)));
+                if (!testDoc.exists()) {
+                    showToast('Test not found.', 'error');
+                    return;
+                }
+                const test = { id: testDoc.id, ...testDoc.data() };
+
+                // 3. Check status
+                if (userTest.status === 'completed') {
+                    showToast('You have already completed this test.', 'error');
+                    return;
+                }
+
+                // 4. Update status to 'started' if it's 'pending'
+                if (userTest.status === 'pending') {
+                    await updateDoc(userTestRef, {
+                        status: 'started',
+                        startTime: Date.now()
+                    });
+                    userTest.status = 'started';
+                    userTest.startTime = Date.now();
+                }
+
+                // 5. Render the test view
+                renderView('userTestTaking', { userTest, test });
+
+            } catch (e) {
+                console.error('Error starting test:', e);
+                showToast('Error starting test.', 'error');
+            }
+        }
+
+        function renderUserTestTaking(data) {
+            const { userTest, test } = data;
+            const questions = JSON.parse(test.questions);
+            const answers = JSON.parse(userTest.answers); // [{ qIndex, selected }]
+
+            return `
+                <div class="max-w-4xl mx-auto p-4 md:p-8 bg-white rounded-lg shadow-2xl relative">
+                    <!-- Header -->
+                    <div class="flex justify-between items-center mb-6 pb-4 border-b">
+                        <h1 class="text-3xl font-bold text-gray-800">${test.title}</h1>
+                        <div class="text-right">
+                            <div id="overall-timer" class="text-2xl font-bold text-red-600">--:--</div>
+                            <div class="text-sm text-gray-500">Time Remaining</div>
+                        </div>
+                    </div>
+                    
+                    <!-- Store test data in hidden inputs -->
+                    <input type="hidden" id="user-test-id" value="${userTest.id}">
+                    <input type="hidden" id="test-id" value="${test.id}">
+                    
+                    <!-- Questions -->
+                    <form id="test-form" class="space-y-8">
+                        ${questions.map((q, index) => {
+                const savedAnswer = answers.find(a => a.qIndex === index);
+                return `
+                                <div classs="p-4 border border-gray-100 rounded-lg bg-gray-50/50">
+                                    <label class="block text-xl font-semibold text-gray-700 mb-4">Question ${index + 1} (Marks: ${q.marks || 1})</label>
+                                    <p class="text-lg text-gray-800 mb-4">${q.q}</p>
+                                    <div class="space-y-3">
+                                        ${q.opts.map((opt, optIndex) => `
+                                            <label class="flex items-center p-3 border border-gray-200 rounded-lg hover:bg-blue-50 transition cursor-pointer">
+                                                <input type="radio" name="q_${index}" value="${optIndex}" 
+                                                    data-qindex="${index}" 
+                                                    class="h-5 w-5 text-blue-600 focus:ring-blue-500 border-gray-300 mr-3"
+                                                    ${savedAnswer && savedAnswer.selected === optIndex ? 'checked' : ''}>
+                                                <span class="text-gray-700">${opt}</span>
+                                            </label>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                            `;
+            }).join('')}
+                    </form>
+                    
+                    <!-- Footer -->
+                    <div class="mt-8 pt-6 border-t flex justify-between items-center">
+                        <div class="text-sm text-gray-500">
+                            Next interruption in: <span id="interval-timer" class="font-bold">--:--</span>
+                        </div>
+                        <button id="submit-test-btn" type="button" class="px-6 py-3 font-bold text-white bg-red-600 rounded-lg shadow-md hover:bg-red-700 transition">
+                            Submit Test
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function startTest(data) {
+            const { userTest, test } = data;
+
+            // --- 1. Overall Timer ---
+            const durationMillis = test.overallDurationMinutes * 60 * 1000;
+            const startTime = userTest.startTime;
+            const endTime = startTime + durationMillis;
+
+            function updateOverallTimer() {
+                const now = Date.now();
+                const remaining = endTime - now;
+
+                if (remaining <= 0) {
+                    const timerEl = document.getElementById('overall-timer');
+                    if (timerEl) timerEl.textContent = '00:00';
+                    clearTimeout(app.testOverallTimer);
+                    handleSubmitTest(true); // Force submit
+                } else {
+                    const minutes = Math.floor((remaining / 1000) / 60);
+                    const seconds = Math.floor((remaining / 1000) % 60);
+                    const timerEl = document.getElementById('overall-timer');
+                    if (timerEl) timerEl.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+                    app.testOverallTimer = setTimeout(updateOverallTimer, 1000);
+                }
+            }
+            updateOverallTimer();
+
+            // --- 2. Interruption Timer ---
+            const intervalMillis = test.wheelIntervalMinutes * 60 * 1000;
+            let intervalEndTime = Date.now() + intervalMillis;
+
+            function updateIntervalTimer() {
+                const now = Date.now();
+                const remaining = intervalEndTime - now;
+
+                if (remaining <= 0) {
+                    // Trigger interruption
+                    triggerInterruption(test.wheelOptions);
+                    // Reset timer
+                    intervalEndTime = Date.now() + intervalMillis;
+                    updateIntervalTimer(); // Update display immediately
+                } else {
+                    const minutes = Math.floor((remaining / 1000) / 60);
+                    const seconds = Math.floor((remaining / 1000) % 60);
+                    const timerEl = document.getElementById('interval-timer');
+                    if (timerEl) timerEl.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+                }
+            }
+            app.testIntervalTimer = setInterval(updateIntervalTimer, 1000);
+            updateIntervalTimer(); // Initial call
+
+            // --- 3. Auto-save answers ---
+            const testForm = document.getElementById('test-form');
+            if (testForm) {
+                testForm.addEventListener('change', (e) => {
+                    if (e.target.type === 'radio') {
+                        saveAnswers();
+                    }
+                });
+            }
+        }
+
+        async function saveAnswers() {
+            const userTestId = document.getElementById('user-test-id')?.value;
+            if (!userTestId) return;
+
+            const answers = [];
+            const radios = document.querySelectorAll('#test-form input[type="radio"]:checked');
+            radios.forEach(radio => {
+                answers.push({
+                    qIndex: parseInt(radio.dataset.qindex, 10),
+                    selected: parseInt(radio.value, 10)
+                });
+            });
+
+            try {
+                await updateDoc(doc(app.db, paths.userTestDoc(userTestId)), {
+                    answers: JSON.stringify(answers)
+                });
+                console.log('Answers auto-saved.');
+            } catch (e) {
+                console.error('Error auto-saving answers:', e);
+                showToast('Error saving progress.', 'error');
+            }
+        }
+
+        async function handleSubmitTest(isForced, userTestId = null) {
+            // Clear timers
+            if (app.testIntervalTimer) clearInterval(app.testIntervalTimer);
+            if (app.testOverallTimer) clearTimeout(app.testOverallTimer);
+
+            if (isForced && !userTestId) { // Only show toast if it's a live submit
+                showToast('Time is up! Submitting your test...', 'error');
+            }
+
+            const id = userTestId || document.getElementById('user-test-id')?.value;
+            if (!id) {
+                console.error('No userTestId found, cannot submit.');
+                return;
+            }
+
+            try {
+                // 1. Save final answers
+                if (!userTestId) { // Only save if it's a manual submit from the test page
+                    await saveAnswers();
+                }
+
+                // 2. Get the userTest doc and the main test doc
+                const userTestRef = doc(app.db, paths.userTestDoc(id));
+                const userTestDoc = await getDoc(userTestRef);
+                if (!userTestDoc.exists()) return;
+
+                const userTest = userTestDoc.data();
+                // Check if already completed to prevent double-submit
+                if (userTest.status === 'completed') return;
+
+                const testDoc = await getDoc(doc(app.db, paths.testDoc(userTest.testId)));
+                if (!testDoc.exists()) return;
+
+                const test = testDoc.data();
+                const questions = JSON.parse(test.questions);
+                const answers = JSON.parse(userTest.answers);
+
+                // 3. Calculate score
+                let totalScore = 0;
+                questions.forEach((q, index) => {
+                    const userAnswer = answers.find(a => a.qIndex === index);
+                    if (userAnswer && userAnswer.selected === q.ans) {
+                        totalScore += (q.marks || 1);
+                    }
+                });
+
+                // 4. Update userTest doc
+                await updateDoc(userTestRef, {
+                    status: 'completed',
+                    score: totalScore
+                });
+
+                // 5. Redirect to dashboard
+                if (!userTestId) { // Only show toast/redirect if it's a manual submit
+                    showToast('Test submitted successfully!', 'success');
+                    renderView('userDashboard');
+                }
+
+            } catch (e) {
+                console.error('Error submitting test:', e);
+                if (!userTestId) showToast('Error submitting test.', 'error');
+            }
+        }
+
+        function triggerInterruption(options) {
+            // 1. Play buzzer
+            try {
+                // FIX: Check if buzzer has been initialized
+                if (app.buzzer) {
+                    app.buzzer.triggerAttackRelease("4n");
+                } else {
+                    console.warn('Buzzer not initialized, audio context not started.');
+                }
+            } catch (e) {
+                console.error('Tone.js error:', e);
+            }
+
+            // 2. Show modal with wheel
+            const modalContent = `
+                <div class="flex flex-col items-center justify-center p-4">
+                    <div class="w-64 h-64 rounded-full border-8 border-gray-300 relative overflow-hidden" id="picker-wheel">
+                        ${options.map((opt, i) => `
+                            <div class="absolute w-1/2 h-1/2 ${i === 0 ? 'bg-red-400' : i === 1 ? 'bg-blue-400' : 'bg-green-400'}" 
+                                 style="transform: rotate(${i * (360 / options.length)}deg); transform-origin: 100% 100%; clip-path: polygon(0 0, 100% 0, 100% 100%);">
+                                 <span class="absolute block w-full text-center text-white font-bold" style="transform: rotate(${45 + (360 / options.length / 2)}deg) translate(20px, 45px); max-width: 80px; word-wrap: break-word;">${opt}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                    <div class="absolute w-8 h-8 bg-white border-4 border-gray-700 rounded-full top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10"></div>
+                    <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-full z-20" style="margin-top: -120px; border-left: 15px solid transparent; border-right: 15px solid transparent; border-top: 25px solid black;"></div>
+                    
+                    <div id="wheel-result" class="text-2xl font-bold mt-6 h-8"></div>
+                    <button id="wheel-close-btn" class="hidden mt-4 px-6 py-2 bg-blue-600 text-white rounded-lg shadow hover:bg-blue-700">Close</button>
+                </div>
+            `;
+
+            showModal('Interruption!', modalContent, false); // No default close
+
+            const wheel = document.getElementById('picker-wheel');
+            const resultEl = document.getElementById('wheel-result');
+            const closeBtn = document.getElementById('wheel-close-btn');
+
+            // 3. Spin the wheel
+            const randomSpins = Math.floor(Math.random() * 5) + 3; // 3-7 full spins
+            const randomStop = Math.floor(Math.random() * 360); // Random stop angle
+            const totalRotation = (randomSpins * 360) + randomStop;
+
+            wheel.style.transition = 'transform 4s cubic-bezier(0.25, 0.1, 0.25, 1)';
+            wheel.style.transform = `rotate(${totalRotation}deg)`;
+
+            // 4. Determine result and show close button
+            setTimeout(() => {
+                const finalRotation = totalRotation % 360;
+                const segmentSize = 360 / options.length;
+                // Adjust for pointer position (it's at the top, 0/360 degrees)
+                const winningIndex = Math.floor((360 - finalRotation) % 360 / segmentSize);
+                const result = options[winningIndex];
+
+                resultEl.textContent = result;
+                closeBtn.classList.remove('hidden');
+
+                closeBtn.onclick = () => {
+                    document.getElementById('app-modal')?.remove();
+                };
+
+            }, 4100); // Just after transition ends
+        }
+
+        // --- USER: LEADERBOARD ---
+        function renderLeaderboard(testId) {
+            return `
+                <div class="max-w-7xl mx-auto p-4 md:p-8">
+                    ${getNav('user')}
+                    <div class="bg-white p-8 rounded-lg shadow-xl">
+                        <div class="flex justify-between items-center mb-6">
+                            <h1 class="text-3xl font-bold text-gray-800">Leaderboard</h1>
+                            <button data-view="userDashboard" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition">&larr; Back to Dashboard</button>
+                        </div>
+                        <h2 id="leaderboard-title" class="text-2xl font-semibold text-gray-600 mb-6">Loading...</h2>
+                        <div id="leaderboard-container">
+                            ${getLoadingSpinner()}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadLeaderboardData(testId) {
+            const container = document.getElementById('leaderboard-container');
+            const titleEl = document.getElementById('leaderboard-title');
+
+            // FIX: Add try block to catch errors and fix syntax error
+            try {
+                if (!container) return; // Check if container still exists
+
+                // 1. Get test title
+                const testDoc = await getDoc(doc(app.db, paths.testDoc(testId)));
+                if (testDoc.exists()) {
+                    if (titleEl) titleEl.textContent = testDoc.data().title;
+                } else {
+                    if (titleEl) titleEl.textContent = 'Unknown Test';
+                }
+
+                // 2. Get all completed 'userTests' for this 'testId'
+                const q = query(collection(app.db, paths.userTests()),
+                    where("testId", "==", testId),
+                    where("status", "==", "completed"));
+
+                const querySnapshot = await getDocs(q);
+
+                if (querySnapshot.empty) {
+                    if (container) container.innerHTML = '<p class="text-gray-500">No completed results found for this test.</p>';
+                    return;
+                } // <-- FIX: Removed the extra invalid 'if' statement here
+
+                // 3. Fetch user names
+                const resultsPromises = querySnapshot.docs.map(async (d) => {
+                    const data = d.data();
+                    const userDoc = await getDoc(doc(app.db, paths.userDoc(data.userId)));
+                    return {
+                        ...data,
+                        userName: userDoc.exists() ? userDoc.data().displayName : 'Deleted User'
+                    };
+                });
+
+                const results = await Promise.all(resultsPromises);
+
+                // 4. Sort by score
+                results.sort((a, b) => b.score - a.score);
+
+                // 5. Render list
+                if (container) container.innerHTML = `
+                    <ol class="space-y-4">
+                        ${results.map((r, index) => `
+                            <li class="p-4 flex items-center ${index === 0 ? 'bg-yellow-100 border-yellow-300' : index === 1 ? 'bg-gray-200 border-gray-300' : index === 2 ? 'bg-yellow-50/50 border-yellow-200' : 'bg-white border-gray-200'} border-2 rounded-lg shadow-sm">
+                                <span class="text-3xl font-bold w-12 text-center ${index === 0 ? 'text-yellow-600' : index === 1 ? 'text-gray-600' : index === 2 ? 'text-yellow-800' : 'text-gray-500'}">
+                                    ${index + 1}
+                                </span>
+                                <div class="ml-4">
+                                    <p class="text-xl font-semibold text-gray-800">${r.userName}</p>
+                                    <p class="text-lg font-bold text-blue-600">Score: ${r.score != null ? r.score : 0}</p>
+                                </div>
+                            </li>
+                        `).join('')}
+                    </ol>
+                `;
+
+            } catch (e) {
+                console.error('Error loading leaderboard:', e);
+                if (container) container.innerHTML = '<p class="text-red-500">Error loading leaderboard.</p>';
+            }
+        }
+
+        // --- START APP ---
+        document.addEventListener('DOMContentLoaded', initialize);
+
+    </script>
+
+    <!-- Custom Styles -->
+    <style>
+        /* Simple fade-in animation */
+        @keyframes fade-in {
+            from {
+                opacity: 0;
+                transform: scale(0.95);
+            }
+
+            to {
+                opacity: 1;
+                transform: scale(1);
+            }
+        }
+
+        .animate-fade-in {
+            animation: fade-in 0.3s ease-out;
+        }
+
+        /* Fade-out animation for toast */
+        @keyframes fade-out {
+            from {
+                opacity: 1;
+                transform: translateY(0);
+            }
+
+            to {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+        }
+
+        .animate-fade-out {
+            animation: fade-out 0.5s ease-in forwards;
+        }
+    </style>
+</head>
+
+<body class="bg-gray-100 font-sans">
+
+    <!-- Main Application Container -->
+    <div id="app-container">
+        <!-- Views will be rendered here by JavaScript -->
+        <div class="flex justify-center items-center min-h-screen">
+            <div class="animate-spin rounded-full h-24 w-24 border-t-4 border-b-4 border-blue-500"></div>
+        </div>
+    </div>
+
+</body>
+
+</html>
