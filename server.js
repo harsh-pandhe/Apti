@@ -1,458 +1,347 @@
 const express = require('express');
-const path = require('path');
-const { MongoClient, ObjectId } = require('mongodb'); // Import ObjectId
+const { MongoClient, ObjectId } = require('mongodb');
 const bcrypt = require('bcryptjs');
+const path = require('path');
+const cors = require('cors');
 
 const app = express();
 const port = 3000;
-const mongoUrl = 'mongodb://localhost:27017'; // Default MongoDB URL
-const dbName = 'localTestApp';
+const mongoUrl = 'mongodb://localhost:27017';
+const dbName = 'testAppDb';
 
-let db; // To hold the database connection
+app.use(cors());
+app.use(express.json());
+// UPDATED: Serve static files from 'public' directory
+app.use(express.static(path.join(__dirname, 'public')));
+
+let db;
 
 // --- Database Connection ---
 async function connectToDb() {
     try {
-        const client = new MongoClient(mongoUrl);
+        const client = new MongoClient(mongoUrl, { useUnifiedTopology: true });
         await client.connect();
-        db = client.db(dbName);
         console.log('Connected to MongoDB.');
+        db = client.db(dbName);
 
-        // --- Setup Collections & Admin ---
-        // Get collection references
-        const users = db.collection('users');
-        const tests = db.collection('tests');
-        const userTests = db.collection('userTests');
-
-        // Create a unique index on username to prevent duplicates
-        await users.createIndex({ username: 1 }, { unique: true });
-
-        // Create default admin user (password: admin)
-        const adminPass = bcrypt.hashSync('admin', 10);
-        await users.updateOne(
-            { username: 'admin' },
-            {
-                $setOnInsert: {
-                    displayName: 'Admin',
-                    username: 'admin',
-                    password: adminPass,
-                    role: 'admin'
-                }
-            },
-            { upsert: true } // Insert if it doesn't exist
-        );
-
+        // Create collections and indexes if they don't exist
+        await db.collection('users').createIndex({ username: 1 }, { unique: true });
+        await db.collection('tests').createIndex({ title: 1 });
+        await db.collection('userTests').createIndex({ userId: 1, testId: 1 });
         console.log('Database initialized.');
 
+        // Seed admin user if not exists
+        const adminUser = await db.collection('users').findOne({ username: 'admin' });
+        if (!adminUser) {
+            const salt = await bcrypt.genSalt(10);
+            const hashedPassword = await bcrypt.hash('admin', salt);
+            await db.collection('users').insertOne({
+                username: 'admin',
+                password: hashedPassword,
+                displayName: 'Admin',
+                role: 'admin'
+            });
+            console.log('Admin user created.');
+        }
     } catch (err) {
         console.error('Failed to connect to MongoDB', err);
-        process.exit(1); // Exit if DB connection fails
+        process.exit(1);
     }
 }
 
-// Middleware
-app.use(express.json());
-app.use(express.static(path.join(__dirname))); // Serve static files like index.html
+// --- API Endpoints ---
 
-// --- API Endpoints (Rewritten for MongoDB) ---
-
-// --- Auth ---
+// 1. Auth
 app.post('/api/login', async (req, res) => {
     try {
         const { username, password } = req.body;
-        const user = await db.collection('users').findOne({ username: username });
+        const user = await db.collection('users').findOne({ username });
 
-        if (!user) return res.status(404).json({ message: 'User not found' });
-
-        const isMatch = bcrypt.compareSync(password, user.password);
-        if (isMatch) {
-            // FIX: Rename _id to id for the client
-            const { password, _id, ...rest } = user;
-            const userData = { id: _id.toHexString(), ...rest };
-            res.json({ message: 'Login successful', user: userData });
-        } else {
-            res.status(401).json({ message: 'Invalid credentials' });
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
         }
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) {
+            return res.status(400).json({ message: 'Invalid credentials' });
+        }
+
+        res.json({
+            user: {
+                id: user._id.toString(), // FIX: Send 'id'
+                username: user.username,
+                displayName: user.displayName,
+                role: user.role
+            }
+        });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- Admin: User Management ---
+// 2. User Management (Admin)
 app.post('/api/users', async (req, res) => {
     try {
         const { displayName, username, password, role } = req.body;
-        const hashedPassword = bcrypt.hashSync(password, 10);
+        const salt = await bcrypt.genSalt(10);
+        const hashedPassword = await bcrypt.hash(password, salt);
 
-        const result = await db.collection('users').insertOne({
+        const newUser = await db.collection('users').insertOne({
             displayName,
             username,
             password: hashedPassword,
             role
         });
-
-        // FIX: Rename _id to id for the client
-        const newUser = await db.collection('users').findOne({ _id: result.insertedId });
-        const { password: _, _id, ...rest } = newUser; // Exclude password
-        const userData = { id: _id.toHexString(), ...rest };
-        res.json(userData);
-    } catch (err) {
-        if (err.code === 11000) { // Duplicate key error
-            return res.status(500).json({ message: 'Username probably already taken.' });
-        }
-        res.status(500).json({ message: 'Server error' });
+        res.status(201).json({ id: newUser.insertedId });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.get('/api/users', async (req, res) => {
     try {
-        // FIX: Rename _id to id for the client
         const users = await db.collection('users').find({}, { projection: { password: 0 } }).toArray();
-        const clientUsers = users.map(user => {
-            const { _id, ...rest } = user;
-            return { id: _id.toHexString(), ...rest };
-        });
-        res.json(clientUsers);
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+        // FIX: Map _id to id
+        res.json(users.map(u => ({ ...u, id: u._id.toString() })));
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.delete('/api/users/:id', async (req, res) => {
     try {
-        // Convert string ID to MongoDB ObjectId
-        const result = await db.collection('users').deleteOne({ _id: new ObjectId(req.params.id) });
-        if (result.deletedCount === 0) return res.status(404).json({ message: 'User not found' });
-        res.json({ message: 'User deleted' });
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+        await db.collection('users').deleteOne({ _id: new ObjectId(req.params.id) });
+        res.status(204).send();
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- Admin: Test Management ---
+// 3. Test Management (Admin)
 app.post('/api/tests', async (req, res) => {
     try {
-        const { title, overallDurationMinutes, interruptIntervalMinutes, interruptOptions, questions, id } = req.body;
+        const { id, title, overallDurationMinutes, interruptIntervalMinutes, interruptOptions, questions } = req.body;
 
-        // Note: MongoDB driver doesn't like JSON strings, it wants JS objects.
-        // We'll assume the client is sending objects.
-        // But the current client *stringifies* them. Let's parse them back.
         const testData = {
             title,
-            overallDurationMinutes: parseInt(overallDurationMinutes),
-            interruptIntervalMinutes: parseInt(interruptIntervalMinutes),
-            interruptOptions, // This is an array
-            questions: JSON.parse(questions), // Parse string back to array
+            overallDurationMinutes,
+            interruptIntervalMinutes,
+            interruptOptions,
+            questions: JSON.parse(questions), // Questions are sent as string
+            isLaunched: false
         };
 
-        if (id) {
-            // Update existing test
-            const result = await db.collection('tests').updateOne(
-                { _id: new ObjectId(id) },
-                { $set: { ...testData, isLaunched: req.body.isLaunched || false } } // Keep launched status if present
-            );
-            if (result.matchedCount === 0) return res.status(404).json({ message: 'Test not found' });
-            res.json({ message: 'Test updated' });
-        } else {
-            // Create new test
-            // FIX: Set default isLaunched to false
-            testData.isLaunched = false;
-            const result = await db.collection('tests').insertOne(testData);
-            res.json({ id: result.insertedId });
+        if (id) { // Update existing test
+            await db.collection('tests').updateOne({ _id: new ObjectId(id) }, { $set: testData });
+            res.status(200).json({ id });
+        } else { // Create new test
+            const newTest = await db.collection('tests').insertOne(testData);
+            res.status(201).json({ id: newTest.insertedId });
         }
-    } catch (err) {
-        res.status(500).json({ message: 'Server error', error: err.message });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.get('/api/tests', async (req, res) => {
     try {
-        const tests = await db.collection('tests').find().toArray();
-        // The frontend expects string IDs. MongoDB driver returns ObjectIds.
-        // We also need to rename `_id` to `id` for the client.
-        const clientTests = tests.map(test => {
-            const { _id, ...rest } = test;
-            // FIX: Ensure isLaunched is always present
-            if (rest.isLaunched === undefined) {
-                rest.isLaunched = false;
-            }
-            return { id: _id.toHexString(), ...rest };
-        });
-        res.json(clientTests);
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+        const tests = await db.collection('tests').find({}).toArray();
+        // FIX: Map _id to id and ensure isLaunched exists
+        res.json(tests.map(t => ({
+            ...t,
+            id: t._id.toString(),
+            isLaunched: t.isLaunched || false
+        })));
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.delete('/api/tests/:id', async (req, res) => {
     try {
-        const result = await db.collection('tests').deleteOne({ _id: new ObjectId(req.params.id) });
-        if (result.deletedCount === 0) return res.status(404).json({ message: 'Test not found' });
-        res.json({ message: 'Test deleted' });
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+        await db.collection('tests').deleteOne({ _id: new ObjectId(req.params.id) });
+        // Also delete associated user tests
+        await db.collection('userTests').deleteMany({ testId: req.params.id });
+        res.status(204).send();
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- Admin: Test Assignment ---
+// 4. Test Assignment (Admin)
 app.post('/api/assign', async (req, res) => {
     try {
         const { testId, userIds } = req.body;
+        const test = await db.collection('tests').findOne({ _id: new ObjectId(testId) });
+        const users = await db.collection('users').find({ _id: { $in: userIds.map(id => new ObjectId(id)) } }).toArray();
 
-        const assignments = userIds.map(userId => ({
-            userId: new ObjectId(userId), // Store as ObjectId
-            testId: new ObjectId(testId), // Store as ObjectId
-            status: 'pending',
-            score: null,
+        const assignments = users.map(user => ({
+            userId: user._id.toString(),
+            userName: user.displayName,
+            testId: test._id.toString(),
+            testTitle: test.title,
+            status: 'pending', // pending, started, completed
+            score: 0,
             answers: '[]',
-            startTime: null,
-            completedAt: null
+            startTime: null
         }));
 
         await db.collection('userTests').insertMany(assignments);
-        res.json({ message: 'Test assigned successfully' });
-    } catch (err) {
-        res.status(500).json({ message: 'Error assigning to some users.' });
+        res.status(201).json({ message: 'Tests assigned' });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.get('/api/assignments', async (req, res) => {
     try {
-        // This is a complex query, we need to join collections
-        const assignments = await db.collection('userTests').aggregate([
-            {
-                $lookup: {
-                    from: 'users',
-                    localField: 'userId',
-                    foreignField: '_id',
-                    as: 'user'
-                }
-            },
-            {
-                $lookup: {
-                    from: 'tests',
-                    localField: 'testId',
-                    foreignField: '_id',
-                    as: 'test'
-                }
-            },
-            { $unwind: '$user' },
-            { $unwind: '$test' },
-            {
-                $project: {
-                    id: '$_id',
-                    status: 1,
-                    score: 1,
-                    userName: '$user.displayName',
-                    testTitle: '$test.title'
-                }
-            }
-        ]).toArray();
-
+        const assignments = await db.collection('userTests').find({}).toArray();
         res.json(assignments);
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- User: Get Dashboard ---
+// 5. User Test Taking
 app.get('/api/user/:userId/tests', async (req, res) => {
     try {
-        // FIX: Use req.params.userId directly, as it's now the correct string ID
-        const userObjectId = new ObjectId(req.params.userId);
-
-        const tests = await db.collection('userTests').aggregate([
-            { $match: { userId: userObjectId } },
-            {
-                $lookup: {
-                    from: 'tests',
-                    localField: 'testId',
-                    foreignField: '_id',
-                    as: 'testDetails'
-                }
-            },
-            { $unwind: '$testDetails' },
-            {
-                $project: {
-                    id: '$_id', // This is the userTest ID
-                    status: 1,
-                    score: 1,
-                    testId: '$testDetails._id',
-                    title: '$testDetails.title',
-                    overallDurationMinutes: '$testDetails.overallDurationMinutes',
-                    questions: '$testDetails.questions', // Send questions
-                    // FIX: Ensure isLaunched is passed
-                    isLaunched: { $ifNull: ["$testDetails.isLaunched", false] }
-                }
-            }
-        ]).toArray();
-
-        // Convert ObjectIds to strings for the client
-        const clientTests = tests.map(test => ({
-            ...test,
-            id: test.id.toHexString(),
-            testId: test.testId.toHexString()
-        }));
-
-        res.json(clientTests);
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
-    }
-});
-
-// --- User: Start Test ---
-app.get('/api/test/:userTestId', async (req, res) => {
-    try {
-        const userTestObjectId = new ObjectId(req.params.userTestId);
-
-        const data = await db.collection('userTests').findOne({ _id: userTestObjectId });
-        if (!data) return res.status(404).json({ message: 'Test not found' });
-
-        const test = await db.collection('tests').findOne({ _id: data.testId });
-        if (!test) return res.status(404).json({ message: 'Test details not found' });
-
-        const userTest = { ...data, id: data._id.toHexString(), answers: data.answers || '[]' };
-
-        // Mark test as started
-        const startTime = data.startTime || Date.now();
-        if (data.status === 'pending') {
-            await db.collection('userTests').updateOne(
-                { _id: userTestObjectId },
-                { $set: { status: 'started', startTime: startTime } }
-            );
-            userTest.status = 'started';
-            userTest.startTime = startTime;
+        const userTests = await db.collection('userTests').find({ userId: req.params.userId }).toArray();
+        if (!userTests.length) {
+            return res.json([]);
         }
 
-        const { _id, ...testDetails } = test;
-        // The client expects `id` to be the testId, but we are passing userTestId in the URL.
-        // The client needs both. The `startTest` handler expects `data.userTest` and `data.test`.
+        const testIds = userTests.map(ut => new ObjectId(ut.testId));
+        const tests = await db.collection('tests').find({ _id: { $in: testIds } }).toArray();
 
-        res.json({
-            userTest: { ...userTest, _id: undefined }, // clean up
-            test: { ...testDetails, id: test._id.toHexString(), _id: undefined }
+        const fullUserTests = userTests.map(ut => {
+            const test = tests.find(t => t._id.toString() === ut.testId);
+            // If test was deleted, test might be undefined
+            if (!test) return null;
+
+            // *** THIS IS THE FIX for 'undefined' names ***
+            return {
+                ...ut,
+                id: ut._id.toString(), // The userTest ID
+                title: test.title, // <-- THIS FIXES "undefined"
+                questions: test.questions,
+                overallDurationMinutes: test.overallDurationMinutes,
+                interruptIntervalMinutes: test.interruptIntervalMinutes,
+                isLaunched: test.isLaunched || false // Fallback
+            };
         });
 
-    } catch (err) {
-        res.status(500).json({ message: 'Server error', error: err.message });
+        // Filter out any null tests (if test was deleted but assignment remains)
+        res.json(fullUserTests.filter(t => t));
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- User: Save Answers (In-Progress) ---
-app.put('/api/test/:userTestId/answers', async (req, res) => {
+app.get('/api/test/:userTestId', async (req, res) => {
     try {
-        const { userTestId } = req.params;
-        const { answers } = req.body; // answers is a JSON string
-
-        await db.collection('userTests').updateOne(
-            { _id: new ObjectId(userTestId) },
-            { $set: { answers: answers } }
-        );
-        res.json({ message: 'Answers saved' });
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
-    }
-});
-
-// --- User: Submit Test (Server-Side Scoring) ---
-app.post('/api/test/:userTestId/submit', async (req, res) => {
-    try {
-        const userTestObjectId = new ObjectId(req.params.userTestId);
-
-        // 1. Get the user's answers and the correct test questions
-        const userTest = await db.collection('userTests').findOne({ _id: userTestObjectId });
+        const userTest = await db.collection('userTests').findOne({ _id: new ObjectId(req.params.userTestId) });
         if (!userTest) return res.status(404).json({ message: 'Test not found' });
 
-        const test = await db.collection('tests').findOne({ _id: userTest.testId });
-        if (!test) return res.status(404).json({ message: 'Test details not found' });
+        const test = await db.collection('tests').findOne({ _id: new ObjectId(userTest.testId) });
+        if (!test) return res.status(404).json({ message: 'Original test not found' });
 
-        const userAnswers = JSON.parse(userTest.answers || '[]'); // [{ qIndex, selected }]
-        const questions = test.questions; // This is already an array
+        // Start test if it's the first time
+        if (userTest.status === 'pending') {
+            userTest.status = 'started';
+            userTest.startTime = Date.now();
+            await db.collection('userTests').updateOne(
+                { _id: new ObjectId(req.params.userTestId) },
+                { $set: { status: 'started', startTime: userTest.startTime } }
+            );
+        }
 
-        // 2. Score the test
-        let totalScore = 0;
-        questions.forEach((q, index) => {
-            const userAnswer = userAnswers.find(a => a.qIndex === index);
-            if (userAnswer && userAnswer.selected === q.ans) {
-                totalScore += (parseInt(q.marks) || 1);
-            }
+        res.json({
+            userTest: { ...userTest, id: userTest._id.toString() },
+            test: { ...test, id: test._id.toString() }
         });
-
-        // 3. Save the score and mark as completed
-        const completedAt = Date.now();
-        await db.collection('userTests').updateOne(
-            { _id: userTestObjectId },
-            { $set: { status: 'completed', score: totalScore, completedAt: completedAt } }
-        );
-        res.json({ message: 'Test submitted successfully', score: totalScore });
-
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
-// --- Admin/User: Leaderboard ---
+app.put('/api/test/:userTestId/answers', async (req, res) => {
+    try {
+        await db.collection('userTests').updateOne(
+            { _id: new ObjectId(req.params.userTestId) },
+            { $set: { answers: req.body.answers } }
+        );
+        res.status(204).send();
+    } catch (e) {
+        res.status(500).json({ message: e.message });
+    }
+});
+
+app.post('/api/test/:userTestId/submit', async (req, res) => {
+    try {
+        const userTest = await db.collection('userTests').findOne({ _id: new ObjectId(req.params.userTestId) });
+        if (!userTest) return res.status(404).json({ message: 'User test not found' });
+
+        const test = await db.collection('tests').findOne({ _id: new ObjectId(userTest.testId) });
+        if (!test) return res.status(404).json({ message: 'Original test not found' });
+
+        const userAnswers = JSON.parse(userTest.answers);
+        let score = 0;
+
+        test.questions.forEach((q, index) => {
+            const userAnswer = userAnswers.find(a => a.qIndex === index);
+            if (userAnswer && userAnswer.selected === q.ans) {
+                score += q.marks || 1;
+            }
+        });
+
+        await db.collection('userTests').updateOne(
+            { _id: new ObjectId(req.params.userTestId) },
+            { $set: { status: 'completed', score: score } }
+        );
+
+        res.json({ score });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
+    }
+});
+
+// 6. Leaderboard
 app.get('/api/leaderboard/:testId', async (req, res) => {
     try {
-        const testObjectId = new ObjectId(req.params.testId);
-
-        const results = await db.collection('userTests').aggregate([
-            { $match: { testId: testObjectId, status: 'completed' } },
-            { $sort: { score: -1 } },
-            {
-                $lookup: {
-                    from: 'users',
-                    localField: 'userId',
-                    foreignField: '_id',
-                    as: 'user'
-                }
-            },
-            { $unwind: '$user' },
-            {
-                $project: {
-                    score: 1,
-                    userName: '$user.displayName'
-                }
-            }
-        ]).toArray();
-
+        const results = await db.collection('userTests')
+            .find({ testId: req.params.testId, status: 'completed' })
+            .sort({ score: -1 })
+            .toArray();
         res.json(results);
-    } catch (err) {
-        res.status(500).json({ message: 'Server error' });
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 app.post('/api/leaderboard/:testId/launch', async (req, res) => {
     try {
-        const testObjectId = new ObjectId(req.params.testId);
         await db.collection('tests').updateOne(
-            { _id: testObjectId },
+            { _id: new ObjectId(req.params.testId) },
             { $set: { isLaunched: true } }
         );
-        res.json({ message: 'Leaderboard launched' });
-    } catch (err) {
-        // FIX: Changed 5m00 to 500
-        res.status(500).json({ message: 'Server error' });
+        res.status(204).send();
+    } catch (e) {
+        res.status(500).json({ message: e.message });
     }
 });
 
 
 // --- Serve Frontend ---
-app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, 'index.html'));
+// Fallback to index.html for any route not matched by API
+app.get('*', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
 // --- Start Server ---
-async function startServer() {
-    await connectToDb(); // Wait for DB to connect
+connectToDb().then(() => {
     app.listen(port, '0.0.0.0', () => {
         console.log(`Server running at http://0.0.0.0:${port}`);
         console.log('Open this on any computer on the network.');
     });
-}
-
-startServer();
-
-
-
+});
 

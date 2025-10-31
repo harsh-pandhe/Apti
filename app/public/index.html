@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-gray-900">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Synced Task Timer</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load local stylesheet -->
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body class="h-full font-sans text-gray-200">
+    <!-- This is the main container that switches content -->
+    <div id="app-container" class="h-full">
+
+        <!-- ======================= -->
+        <!-- ===== LOGIN PAGE ====== -->
+        <!-- ======================= -->
+        <div id="page-login" class="flex items-center justify-center h-full p-4">
+            <div class="w-full max-w-md p-8 space-y-6 bg-gray-800 rounded-lg shadow-xl">
+                <h2 class="text-3xl font-bold text-center text-white">Login</h2>
+                <form id="login-form" class="space-y-6">
+                    <div>
+                        <label for="username" class="block text-sm font-medium text-gray-300">Username</label>
+                        <input type="text" id="username" name="username" required
+                            class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 border border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            value="admin">
+                    </div>
+                    <div>
+                        <label for="password" class="block text-sm font-medium text-gray-300">Password</label>
+                        <input type="password" id="password" name="password" required
+                            class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 border border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            value="admin">
+                    </div>
+                    <div>
+                        <button type="submit"
+                            class="w-full px-4 py-2 font-bold text-white bg-blue-600 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-800">
+                            Login
+                        </button>
+                    </div>
+                    <p id="login-error" class="text-sm text-center text-red-400"></p>
+                </form>
+            </div>
+        </div>
+
+        <!-- ========================== -->
+        <!-- ===== ADMIN DASHBOARD ==== -->
+        <!-- ========================== -->
+        <div id="page-admin" class="hidden h-full p-4 md:p-8 overflow-y-auto">
+            <div class="flex items-center justify-between pb-4 mb-6 border-b border-gray-700">
+                <h1 class="text-3xl font-bold text-white">Admin Dashboard</h1>
+                <button id="admin-logout-btn"
+                    class="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-md hover:bg-red-700">
+                    Logout
+                </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-8 lg:grid-cols-3">
+
+                <!-- Column 1: Create User -->
+                <div class="p-6 bg-gray-800 rounded-lg shadow-lg">
+                    <h2 class="mb-4 text-xl font-semibold">Create User</h2>
+                    <form id="create-user-form" class="space-y-4">
+                        <div>
+                            <label for="new-name" class="block text-sm font-medium text-gray-300">Name</label>
+                            <input type="text" id="new-name" required
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md">
+                        </div>
+                        <div>
+                            <label for="new-username" class="block text-sm font-medium text-gray-300">Username</label>
+                            <input type="text" id="new-username" required
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md">
+                        </div>
+                        <div>
+                            <label for="new-password" class="block text-sm font-medium text-gray-300">Password</label>
+                            <input type="password" id="new-password" required
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md">
+                        </div>
+                        <button type="submit"
+                            class="w-full px-4 py-2 font-bold text-white bg-green-600 rounded-md hover:bg-green-700">
+                            Create User
+                        </button>
+                    </form>
+                </div>
+
+                <!-- Column 2: Create Room -->
+                <div class="p-6 bg-gray-800 rounded-lg shadow-lg">
+                    <h2 class="mb-4 text-xl font-semibold">Create Room</h2>
+                    <form id="create-room-form" class="space-y-4">
+                        <div>
+                            <label for="room-name" class="block text-sm font-medium text-gray-300">Room Name</label>
+                            <input type="text" id="room-name" required
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md">
+                        </div>
+                        <div>
+                            <label for="room-timer" class="block text-sm font-medium text-gray-300">Timer
+                                (seconds)</label>
+                            <input type="number" id="room-timer" value="300" required
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md">
+                        </div>
+                        <div>
+                            <label for="room-tasks" class="block text-sm font-medium text-gray-300">Tasks (one per
+                                line)</label>
+                            <textarea id="room-tasks" rows="3"
+                                class="w-full px-3 py-2 mt-1 text-gray-900 bg-gray-200 rounded-md"
+                                placeholder="Task 1&#10;Task 2&#10;Task 3"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-300">Assign Users</label>
+                            <div id="user-checklist"
+                                class="mt-2 space-y-2 max-h-32 overflow-y-auto p-2 bg-gray-700 rounded-md">
+                                <!-- User checkboxes will be injected here -->
+                                <p class="text-gray-400">Create users to see them here.</p>
+                            </div>
+                        </div>
+                        <button type="submit"
+                            class="w-full px-4 py-2 font-bold text-white bg-blue-600 rounded-md hover:bg-blue-700">
+                            Create Room
+                        </button>
+                    </form>
+                </div>
+
+                <!-- Column 3: Manage Rooms -->
+                <div class="p-6 bg-gray-800 rounded-lg shadow-lg lg:col-span-3">
+                    <h2 class="mb-4 text-xl font-semibold">Manage Rooms</h2>
+                    <div id="room-list" class="space-y-4">
+                        <!-- Room controls will be injected here -->
+                        <p class="text-gray-400">No rooms created yet.</p>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- ======================== -->
+        <!-- ===== USER DASHBOARD ==== -->
+        <!-- ======================== -->
+        <div id="page-user" class="hidden h-full p-4 md:p-8 overflow-y-auto">
+            <div class="flex items-center justify-between pb-4 mb-6 border-b border-gray-700">
+                <h1 class="text-3xl font-bold text-white">Your Rooms</h1>
+                <button id="user-logout-btn"
+                    class="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-md hover:bg-red-700">
+                    Logout
+                </button>
+            </div>
+            <div id="user-room-list" class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+                <!-- User's assigned rooms will be injected here -->
+                <p class="text-gray-400">You have not been assigned to any rooms yet.</p>
+            </div>
+        </div>
+
+        <!-- ======================== -->
+        <!-- === ACTIVE ROOM VIEW === -->
+        <!-- ======================== -->
+        <div id="page-active-room" class="hidden h-full">
+            <!-- Content is dynamically rendered by renderActiveRoomView() -->
+        </div>
+
+    </div>
+
+    <!-- ======================== -->
+    <!-- ===== PICKER WHEEL MODAL ==== -->
+    <!-- ======================== -->
+    <div id="picker-wheel-modal"
+        class="modal-hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-80">
+        <div class="flex flex-col items-center p-8 bg-gray-800 rounded-lg shadow-2xl">
+            <h2 id="picker-title" class="mb-6 text-3xl font-bold text-white">Spinning for a task...</h2>
+
+            <div class="relative flex items-center justify-center w-[300px] h-[300px] mb-6">
+                <div id="wheel-pointer"></div>
+                <div id="wheel">
+                    <!-- Wheel segments (now text) injected here -->
+                </div>
+            </div>
+
+            <button id="task-done-btn"
+                class="hidden w-full px-6 py-3 mt-4 text-lg font-bold text-white bg-green-600 rounded-md hover:bg-green-700">
+                Done!
+            </button>
+        </div>
+    </div>
+
+    <!-- Load Socket.io client -->
+    <script src="/socket.io/socket.io.js"></script>
+    <!-- Load local script -->
+    <script src="script.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,14 @@
+{
+    "name": "synced-timer-app",
+    "version": "1.0.0",
+    "description": "A real-time synced timer and task app",
+    "main": "server.js",
+    "scripts": {
+        "start": "node server.js"
+    },
+    "dependencies": {
+        "express": "^4.19.2",
+        "mongoose": "^8.4.1",
+        "socket.io": "^4.7.5"
+    }
+}
