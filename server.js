@@ -66,7 +66,9 @@ app.post('/api/login', async (req, res) => {
 
         const isMatch = bcrypt.compareSync(password, user.password);
         if (isMatch) {
-            const { password, ...userData } = user;
+            // FIX: Rename _id to id for the client
+            const { password, _id, ...rest } = user;
+            const userData = { id: _id.toHexString(), ...rest };
             res.json({ message: 'Login successful', user: userData });
         } else {
             res.status(401).json({ message: 'Invalid credentials' });
@@ -89,8 +91,10 @@ app.post('/api/users', async (req, res) => {
             role
         });
 
+        // FIX: Rename _id to id for the client
         const newUser = await db.collection('users').findOne({ _id: result.insertedId });
-        const { password: _, ...userData } = newUser; // Exclude password from response
+        const { password: _, _id, ...rest } = newUser; // Exclude password
+        const userData = { id: _id.toHexString(), ...rest };
         res.json(userData);
     } catch (err) {
         if (err.code === 11000) { // Duplicate key error
@@ -102,8 +106,13 @@ app.post('/api/users', async (req, res) => {
 
 app.get('/api/users', async (req, res) => {
     try {
+        // FIX: Rename _id to id for the client
         const users = await db.collection('users').find({}, { projection: { password: 0 } }).toArray();
-        res.json(users);
+        const clientUsers = users.map(user => {
+            const { _id, ...rest } = user;
+            return { id: _id.toHexString(), ...rest };
+        });
+        res.json(clientUsers);
     } catch (err) {
         res.status(500).json({ message: 'Server error' });
     }
@@ -132,9 +141,8 @@ app.post('/api/tests', async (req, res) => {
             title,
             overallDurationMinutes: parseInt(overallDurationMinutes),
             interruptIntervalMinutes: parseInt(interruptIntervalMinutes),
-            interruptOptions, // This was an array, now a string "Option 1, Option 2"
+            interruptOptions, // This is an array
             questions: JSON.parse(questions), // Parse string back to array
-            isLaunched: false
         };
 
         if (id) {
@@ -147,6 +155,8 @@ app.post('/api/tests', async (req, res) => {
             res.json({ message: 'Test updated' });
         } else {
             // Create new test
+            // FIX: Set default isLaunched to false
+            testData.isLaunched = false;
             const result = await db.collection('tests').insertOne(testData);
             res.json({ id: result.insertedId });
         }
@@ -162,6 +172,10 @@ app.get('/api/tests', async (req, res) => {
         // We also need to rename `_id` to `id` for the client.
         const clientTests = tests.map(test => {
             const { _id, ...rest } = test;
+            // FIX: Ensure isLaunched is always present
+            if (rest.isLaunched === undefined) {
+                rest.isLaunched = false;
+            }
             return { id: _id.toHexString(), ...rest };
         });
         res.json(clientTests);
@@ -244,6 +258,7 @@ app.get('/api/assignments', async (req, res) => {
 // --- User: Get Dashboard ---
 app.get('/api/user/:userId/tests', async (req, res) => {
     try {
+        // FIX: Use req.params.userId directly, as it's now the correct string ID
         const userObjectId = new ObjectId(req.params.userId);
 
         const tests = await db.collection('userTests').aggregate([
@@ -266,7 +281,8 @@ app.get('/api/user/:userId/tests', async (req, res) => {
                     title: '$testDetails.title',
                     overallDurationMinutes: '$testDetails.overallDurationMinutes',
                     questions: '$testDetails.questions', // Send questions
-                    isLaunched: '$testDetails.isLaunched'
+                    // FIX: Ensure isLaunched is passed
+                    isLaunched: { $ifNull: ["$testDetails.isLaunched", false] }
                 }
             }
         ]).toArray();
@@ -415,6 +431,7 @@ app.post('/api/leaderboard/:testId/launch', async (req, res) => {
         );
         res.json({ message: 'Leaderboard launched' });
     } catch (err) {
+        // FIX: Changed 5m00 to 500
         res.status(500).json({ message: 'Server error' });
     }
 });
@@ -435,4 +452,7 @@ async function startServer() {
 }
 
 startServer();
+
+
+
 
