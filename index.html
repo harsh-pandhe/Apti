@@ -9,6 +9,12 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Tone.js for sound -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.min.js"></script>
+
+    <!-- UPGRADE: Inter Font from Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
     <!-- Firebase SDKs -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
@@ -16,21 +22,25 @@
             getFirestore, setLogLevel, doc, getDoc, addDoc, setDoc, updateDoc,
             deleteDoc, onSnapshot, collection, query, where, getDocs
         } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-        // FIX: Import Auth modules
+        // UPGRADE: Import Full Auth Suite
         import {
-            getAuth, signInAnonymously, signInWithCustomToken
+            getAuth, signInAnonymously, signInWithCustomToken,
+            createUserWithEmailAndPassword, signInWithEmailAndPassword,
+            signOut, onAuthStateChanged
         } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
 
         // --- GLOBAL APP STATE ---
         const app = {
             db: null,
+            auth: null, // Store auth instance
             appId: typeof __app_id !== 'undefined' ? __app_id : 'default-event-app',
-            currentUser: null, // Will store { id, username, role, displayName }
-            currentView: 'login',
-            currentTest: null, // Stores test data when user is taking a test
+            currentUser: null, // Will store { uid, email, role, displayName } from onAuthStateChanged
+            currentView: 'loading',
+            currentTest: null,
             testIntervalTimer: null,
             testOverallTimer: null,
-            buzzer: null
+            buzzer: null,
+            authReady: false // Flag to wait for initial auth check
         };
 
         // --- FIREBASE CONFIG ---
@@ -47,49 +57,103 @@
         };
 
         // --- PATH BUILDERS ---
+        // UPGRADE: User doc path now uses UID
         const paths = {
             users: () => `/artifacts/${app.appId}/public/data/customUsers`,
-            userDoc: (id) => `/artifacts/${app.appId}/public/data/customUsers/${id}`,
+            userDoc: (uid) => `/artifacts/${app.appId}/public/data/customUsers/${uid}`,
             tests: () => `/artifacts/${app.appId}/public/data/tests`,
             testDoc: (id) => `/artifacts/${app.appId}/public/data/tests/${id}`,
             userTests: () => `/artifacts/${app.appId}/public/data/userTests`,
             userTestDoc: (id) => `/artifacts/${app.appId}/public/data/userTests/${id}`,
         };
 
+        // UPGRADE: Icon library
+        const appIcons = {
+            dashboard: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M10.707 2.293a1 1 0 00-1.414 0l-7 7a1 1 0 001.414 1.414L4 10.414V17a1 1 0 001 1h2a1 1 0 001-1v-2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 001 1h2a1 1 0 001-1v-6.586l.293.293a1 1 0 001.414-1.414l-7-7z" /></svg>`,
+            users: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0110 13v-1a5.002 5.002 0 01-4.067-7.901A1.002 1.002 0 005 5c0 .046.01.092.016.138A5.002 5.002 0 011 10v1a5 5 0 013.5 4.67c0 .34.024.673.07 1H1v2h18v-2h-6.07z" /></svg>`,
+            testCreator: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clip-rule="evenodd" /></svg>`,
+            testAssignment: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z" /><path fill-rule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clip-rule="evenodd" /></svg>`,
+            results: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z" /></svg>`,
+            logout: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 00-1 1v12a1 1 0 102 0V4a1 1 0 00-1-1zm10.293 9.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3a1 1 0 10-1.414 1.414L14.586 9H7a1 1 0 100 2h7.586l-1.293 1.293z" clip-rule="evenodd" /></svg>`,
+            trash: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clip-rule="evenodd" /></svg>`,
+            pencil: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" /></svg>`,
+            plus: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v4h4a1 1 0 110 2h-4v4a1 1 0 11-2 0v-4H5a1 1 0 110-2h4V4a1 1 0 011-1z" clip-rule="evenodd" /></svg>`,
+            chevronDown: `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clip-rule="evenodd" /></svg>`,
+        };
+        function getIcon(name) { return appIcons[name] || ''; }
+
         // --- INITIALIZATION ---
         async function initialize() {
             try {
                 const firebaseApp = initializeApp(firebaseConfig);
                 app.db = getFirestore(firebaseApp);
-
-                // FIX: Add Firebase Auth to satisfy security rules (request.auth != null)
-                const auth = getAuth(firebaseApp);
-                if (typeof __initial_auth_token !== 'undefined') {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                    console.log("Firebase Custom Auth successful.", auth.currentUser?.uid);
-                } else {
-                    await signInAnonymously(auth);
-                    console.log("Firebase Anonymous Auth successful.", auth.currentUser?.uid);
-                }
-
+                app.auth = getAuth(firebaseApp); // Store auth
                 setLogLevel('Debug');
                 console.log("Firebase Initialized. App ID:", app.appId);
 
-                // FIX: Don't start audio here. It must be done after a user gesture.
-                // It will be initialized in initAudio() on the first click.
-
-                // Check session storage for logged-in user
-                const sessionUser = sessionStorage.getItem('eventAppUser');
-                if (sessionUser) {
-                    app.currentUser = JSON.parse(sessionUser);
-                    console.log("Restored session for:", app.currentUser.username);
-                    renderView(app.currentUser.role === 'admin' ? 'adminDashboard' : 'userDashboard');
-                } else {
-                    renderView('login');
+                // Initialize anonymous auth for unauthenticated access
+                try {
+                    const authState = await signInAnonymously(app.auth);
+                    console.log("Anonymous auth successful:", authState.user?.uid);
+                } catch (authError) {
+                    console.log("Anonymous auth not needed or already authenticated");
                 }
 
                 // Add global event listeners (delegated)
                 document.body.addEventListener('click', handleGlobalClick);
+
+                // UPGRADE: Use onAuthStateChanged for user management
+                onAuthStateChanged(app.auth, async (user) => {
+                    try {
+                        if (user) {
+                            // Check if this is an anonymous user or an authenticated user
+                            if (!user.email) {
+                                // Anonymous user, show login
+                                app.currentUser = null;
+                                console.log("Anonymous user detected, showing login");
+                                renderView('login');
+                            } else {
+                                // User is signed in with email/password
+                                const userDocRef = doc(app.db, paths.userDoc(user.uid));
+                                const userDocSnap = await getDoc(userDocRef);
+
+                                if (userDocSnap.exists()) {
+                                    // User has metadata, merge it
+                                    app.currentUser = {
+                                        uid: user.uid,
+                                        email: user.email,
+                                        ...userDocSnap.data() // displayName, role
+                                    };
+                                    console.log("User logged in:", app.currentUser.email, "Role:", app.currentUser.role);
+                                    renderView(app.currentUser.role === 'admin' ? 'adminDashboard' : 'userDashboard');
+                                } else {
+                                    // This shouldn't happen for existing users, but could for a new register
+                                    // Let's create a default user doc if missing
+                                    const newUserDoc = {
+                                        uid: user.uid,
+                                        email: user.email,
+                                        displayName: user.email.split('@')[0],
+                                        role: 'user' // Default to 'user'
+                                    };
+                                    await setDoc(userDocRef, newUserDoc);
+                                    app.currentUser = newUserDoc;
+                                    console.log("New user registered, doc created:", app.currentUser.email);
+                                    renderView('userDashboard');
+                                }
+                            }
+                        } else {
+                            // User is signed out
+                            app.currentUser = null;
+                            console.log("User signed out.");
+                            renderView('login');
+                        }
+                    } catch (error) {
+                        console.error("Error in onAuthStateChanged:", error);
+                        renderView('login');
+                    } finally {
+                        app.authReady = true;
+                    }
+                });
 
             } catch (e) {
                 console.error("Initialization Error:", e);
@@ -97,7 +161,6 @@
             }
         }
 
-        // FIX: Add a function to initialize audio context on user gesture
         async function initAudio() {
             if (Tone.context.state !== 'running') {
                 await Tone.start();
@@ -113,7 +176,6 @@
         function renderView(viewName, data = null) {
             app.currentView = viewName;
             const container = document.getElementById('app-container');
-            container.innerHTML = getLoadingSpinner(); // Show spinner during render
 
             let html = '';
             // Clear any active test timers
@@ -122,45 +184,41 @@
 
             switch (viewName) {
                 case 'login':
-                    html = renderLoginView();
+                    html = renderLoginRegisterView(false); // false = show login
+                    break;
+                case 'register':
+                    html = renderLoginRegisterView(true); // true = show register
                     break;
                 case 'adminDashboard':
                     html = renderAdminDashboard();
                     break;
                 case 'adminUserManagement':
                     html = renderAdminUserManagement();
-                    // loadUsersForAdmin(); // MOVED
                     break;
                 case 'adminTestCreation':
-                    html = renderAdminTestCreation(data); // data could be a test to edit
-                    // loadTestsForAdmin(); // MOVED
+                    html = renderAdminTestCreation(data);
                     break;
                 case 'adminTestAssignment':
                     html = renderAdminTestAssignment();
-                    // loadTestsAndUsersForAssignment(); // MOVED
                     break;
                 case 'adminResults':
                     html = renderAdminResults();
-                    // loadTestsForResults(); // MOVED
                     break;
                 case 'userDashboard':
                     html = renderUserDashboard();
-                    // loadUserTests(); // MOVED
                     break;
                 case 'userTestTaking':
-                    html = renderUserTestTaking(data); // data must be { userTest, test }
-                    // startTest(data); // MOVED
+                    html = renderUserTestTaking(data);
                     break;
                 case 'leaderboard':
-                    html = renderLeaderboard(data); // data must be testId
-                    // loadLeaderboardData(data); // MOVED
+                    html = renderLeaderboard(data);
                     break;
                 default:
-                    html = renderLoginView();
+                    html = renderLoginRegisterView(false);
             }
             container.innerHTML = html;
 
-            // --- FIX: Call load/async functions AFTER innerHTML is set ---
+            // --- Call load/async functions AFTER innerHTML is set ---
             switch (viewName) {
                 case 'adminUserManagement':
                     loadUsersForAdmin();
@@ -187,62 +245,79 @@
         }
 
         function getNav(role) {
-            const commonClasses = "px-4 py-2 rounded-lg transition duration-200";
-            const activeClasses = "bg-blue-600 text-white";
-            const inactiveClasses = "bg-gray-200 text-gray-700 hover:bg-gray-300";
+            const activeClass = "bg-indigo-100 text-indigo-700 font-semibold";
+            const inactiveClass = "text-gray-600 hover:bg-gray-100 hover:text-gray-900";
+            const baseClass = "group flex items-center px-3 py-2 text-sm rounded-lg transition duration-150 ease-in-out";
 
-            if (role === 'admin') {
-                return `
-                    <nav class="bg-gray-100 p-4 rounded-lg shadow-md mb-6 flex flex-wrap gap-2 justify-center">
-                        <button data-view="adminDashboard" class="${app.currentView === 'adminDashboard' ? activeClasses : inactiveClasses} ${commonClasses}">Dashboard</button>
-                        <button data-view="adminUserManagement" class="${app.currentView === 'adminUserManagement' ? activeClasses : inactiveClasses} ${commonClasses}">User Management</button>
-                        <button data-view="adminTestCreation" class="${app.currentView === 'adminTestCreation' ? activeClasses : inactiveClasses} ${commonClasses}">Test Creator</button>
-                        <button data-view="adminTestAssignment" class="${app.currentView === 'adminTestAssignment' ? activeClasses : inactiveClasses} ${commonClasses}">Test Assignment</button>
-                        <button data-view="adminResults" class="${app.currentView === 'adminResults' ? activeClasses : inactiveClasses} ${commonClasses}">Results & Leaderboard</button>
-                        <button id="logout-btn" class="px-4 py-2 rounded-lg transition duration-200 bg-red-500 text-white hover:bg-red-600 ml-auto">Logout</button>
-                    </nav>
-                `;
-            } else {
-                return `
-                    <nav class="bg-gray-100 p-4 rounded-lg shadow-md mb-6 flex justify-between items-center">
-                        <h2 class="text-xl font-bold text-gray-800">Welcome, ${app.currentUser.displayName}</h2>
-                        <button id="logout-btn" class="px-4 py-2 rounded-lg transition duration-200 bg-red-500 text-white hover:bg-red-600">Logout</button>
-                    </nav>
-                `;
-            }
+            const navItems = role === 'admin' ? [
+                { view: 'adminDashboard', icon: 'dashboard', text: 'Dashboard' },
+                { view: 'adminUserManagement', icon: 'users', text: 'User Management' },
+                { view: 'adminTestCreation', icon: 'testCreator', text: 'Test Creator' },
+                { view: 'adminTestAssignment', icon: 'testAssignment', text: 'Test Assignment' },
+                { view: 'adminResults', icon: 'results', text: 'Results & Leaderboard' },
+            ] : [
+                { view: 'userDashboard', icon: 'dashboard', text: 'My Dashboard' },
+            ];
+
+            return `
+                <div class="flex flex-col flex-grow border-r border-gray-200 bg-white pt-5 pb-4 overflow-y-auto">
+                    <div class="flex items-center flex-shrink-0 px-4">
+                        <span class="text-2xl font-bold text-indigo-600">TestPlatform</span>
+                    </div>
+                    <div class="mt-5 flex-grow flex flex-col">
+                        <nav class="flex-1 px-2 space-y-1" aria-label="Sidebar">
+                            ${navItems.map(item => `
+                                <button data-action="navigate" data-view="${item.view}" class="${baseClass} ${app.currentView === item.view ? activeClass : inactiveClass} w-full">
+                                    <span class="mr-3">${getIcon(item.icon)}</span>
+                                    ${item.text}
+                                </button>
+                            `).join('')}
+                        </nav>
+                    </div>
+                </div>
+            `;
         }
 
+        // UPGRADE: Full page loading spinner
         function getLoadingSpinner() {
             return `
-                <div class="flex justify-center items-center h-64">
-                    <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500"></div>
+            <div class="flex justify-center items-center min-h-screen">
+                <div class="animate-spin rounded-full h-24 w-24 border-t-4 border-b-4 border-indigo-500"></div>
+            </div>`;
+        }
+
+        // UPGRADE: Skeleton loader for lists
+        function getSkeletonLoader() {
+            return `
+                <div class="space-y-4">
+                    ${[1, 2, 3].map(() => `
+                        <div class="p-4 bg-white border border-gray-200 rounded-lg animate-pulse">
+                            <div class="h-4 bg-gray-200 rounded w-3/4 mb-3"></div>
+                            <div class="h-3 bg-gray-200 rounded w-1/2"></div>
+                        </div>
+                    `).join('')}
                 </div>
             `;
         }
 
         function showModal(title, content, showClose = true) {
-            let modal = document.getElementById('app-modal');
-            if (modal) modal.remove(); // Remove existing modal
-
-            const closeButton = showClose ? `<button id="modal-close-btn" class="absolute top-4 right-4 text-gray-500 hover:text-gray-800">&times;</button>` : '';
+            const modalId = 'global-modal';
+            let modal = document.getElementById(modalId);
+            if (modal) modal.remove(); // Remove old modal
 
             modal = document.createElement('div');
-            modal.id = 'app-modal';
-            modal.className = "fixed inset-0 bg-black bg-opacity-75 flex justify-center items-center z-50 p-4";
+            modal.id = modalId;
+            modal.className = "fixed inset-0 bg-gray-600 bg-opacity-75 flex items-center justify-center z-50 p-4";
             modal.innerHTML = `
-                <div class="bg-white rounded-lg shadow-2xl w-full max-w-md p-6 relative animate-fade-in">
-                    ${closeButton}
-                    <h3 class="text-2xl font-bold mb-4">${title}</h3>
-                    <div id="modal-content">${content}</div>
+                <div class="bg-white rounded-lg shadow-xl max-w-lg w-full p-6 animate-fade-in" id="modal-content">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-2xl font-bold text-gray-800">${title}</h3>
+                        ${showClose ? `<button data-action="close-modal" class="text-gray-400 hover:text-gray-600">&times;</button>` : ''}
+                    </div>
+                    <div>${content}</div>
                 </div>
             `;
             document.body.appendChild(modal);
-
-            if (showClose) {
-                document.getElementById('modal-close-btn').addEventListener('click', () => {
-                    modal.remove();
-                });
-            }
         }
 
         function showToast(message, type = 'success') {
@@ -259,354 +334,311 @@
 
         // --- GLOBAL CLICK HANDLER ---
         async function handleGlobalClick(e) {
-            // FIX: Call initAudio() on the first user click
+            // Start audio on first click
             await initAudio();
 
-            const target = e.target.closest('button');
+            const target = e.target.closest('button, a');
             if (!target) return;
 
-            // Navigation
-            if (target.dataset.view) {
-                renderView(target.dataset.view, target.dataset.id);
-            }
+            const action = target.dataset.action;
+            const id = target.dataset.id;
+            const view = target.dataset.view;
+            const testid = target.dataset.testid;
 
-            // Logout
-            if (target.id === 'logout-btn') {
-                app.currentUser = null;
-                sessionStorage.removeItem('eventAppUser');
-                renderView('login');
-            }
+            switch (action) {
+                // Auth & Nav
+                case 'navigate': renderView(view); break;
+                case 'toggle-register': renderView(view); break;
+                case 'login': handleLogin(); break;
+                case 'register': handleRegister(); break;
+                case 'logout': await signOut(app.auth); break; // UPGRADE: Use Firebase signout
 
-            // Login
-            if (target.id === 'login-btn') {
-                await handleLogin();
-            }
+                // Modals
+                case 'close-modal': document.getElementById('global-modal')?.remove(); break;
+                case 'close-wheel':
+                    document.getElementById('global-modal')?.remove();
+                    // Resume timers
+                    startTest(app.currentTest);
+                    break;
 
-            // Admin: User Management
-            if (target.id === 'create-user-btn') {
-                await handleCreateUser();
-            }
-            if (target.dataset.action === 'delete-user') {
-                // Using custom modal instead of confirm()
-                showModal('Confirm Deletion',
-                    '<p class="text-gray-600 mb-4">Are you sure you want to delete this user? This cannot be undone.</p>' +
-                    '<div class="flex justify-end gap-2">' +
-                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
-                    `<button id="modal-confirm-delete-user" data-id="${target.dataset.id}" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Delete</button>` +
-                    '</div>',
-                    true);
-            }
-            if (target.id === 'modal-confirm-delete-user') {
-                await handleDeleteUser(target.dataset.id);
-                document.getElementById('app-modal')?.remove();
-            }
-            if (target.id === 'modal-cancel-btn') {
-                document.getElementById('app-modal')?.remove();
-            }
+                // Admin: User
+                case 'create-user': handleCreateUser(); break;
+                case 'delete-user': handleDeleteUser(id); break;
 
-            // Admin: Test Creation
-            if (target.id === 'add-question-btn') {
-                addQuestionField();
-            }
-            if (target.dataset.action === 'remove-question') {
-                target.closest('.question-field').remove();
-            }
-            if (target.id === 'save-test-btn') {
-                await handleSaveTest();
-            }
-            if (target.dataset.action === 'edit-test') {
-                await loadTestForEditing(target.dataset.id);
-            }
-            if (target.dataset.action === 'delete-test') {
-                showModal('Confirm Deletion',
-                    '<p class="text-gray-600 mb-4">Are you sure you want to delete this test? This will delete all associated user results.</p>' +
-                    '<div class="flex justify-end gap-2">' +
-                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
-                    `<button id="modal-confirm-delete-test" data-id="${target.dataset.id}" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Delete</button>` +
-                    '</div>',
-                    true);
-            }
-            if (target.id === 'modal-confirm-delete-test') {
-                await handleDeleteTest(target.dataset.id);
-                document.getElementById('app-modal')?.remove();
-            }
+                // Admin: Test
+                case 'add-question': addQuestionField(); break;
+                case 'save-test': handleSaveTest(id); break;
+                case 'edit-test': await loadTestForEditing(id); break;
+                case 'delete-test': handleDeleteTest(id); break;
 
-            // Admin: Test Assignment
-            if (target.id === 'assign-test-btn') {
-                await handleAssignTest();
-            }
+                // Admin: Assign
+                case 'assign-test': handleAssignTest(); break;
 
-            // Admin: Results
-            if (target.dataset.action === 'view-test-results') {
-                await loadTestResults(target.dataset.id);
-            }
-            if (target.dataset.action === 'launch-leaderboard') {
-                showModal('Confirm Launch',
-                    `<p class="text-gray-600 mb-4">Are you sure you want to launch the leaderboard for "${target.dataset.title}"? This will make results public to users.</p>` +
-                    '<div class="flex justify-end gap-2">' +
-                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
-                    `<button id="modal-confirm-launch" data-id="${target.dataset.id}" class="px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600">Launch</button>` +
-                    '</div>',
-                    true);
-            }
-            if (target.id === 'modal-confirm-launch') {
-                await handleLaunchLeaderboard(target.dataset.id);
-                document.getElementById('app-modal')?.remove();
-            }
+                // Admin: Results
+                case 'view-results': await loadTestResults(id); break;
+                case 'launch-leaderboard': await handleLaunchLeaderboard(id); break;
 
-            // User: Test Taking
-            if (target.dataset.action === 'start-test') {
-                await handleStartTest(target.dataset.id, target.dataset.testid);
-            }
-            if (target.id === 'submit-test-btn') {
-                showModal('Confirm Submission',
-                    '<p class="text-gray-600 mb-4">Are you sure you want to submit your test?</p>' +
-                    '<div class="flex justify-end gap-2">' +
-                    '<button id="modal-cancel-btn" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300">Cancel</button>' +
-                    '<button id="modal-confirm-submit" class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600">Submit</button>' +
-                    '</div>',
-                    true);
-            }
-            if (target.id === 'modal-confirm-submit') {
-                await handleSubmitTest(true); // Forced submit
-                document.getElementById('app-modal')?.remove();
+                // User: Test
+                case 'start-test': await handleStartTest(id, testid); break;
+                case 'submit-test': await handleSubmitTest(false, id); break;
+                case 'view-leaderboard': renderView('leaderboard', id); break;
             }
         }
 
-        // --- LOGIN LOGIC ---
-        function renderLoginView() {
+        // --- LOGIN/REGISTER LOGIC (UPGRADED) ---
+        function renderLoginRegisterView(showRegister) {
+            const title = showRegister ? "Create an Account" : "Welcome Back";
+            const buttonText = showRegister ? "Register" : "Login";
+            const toggleAction = showRegister ? "login" : "register";
+            const toggleText = showRegister ? "Already have an account? Login" : "Don't have an account? Register";
+
             return `
-                <div class="flex items-center justify-center min-h-screen bg-gray-100">
-                    <div class="w-full max-w-md p-8 space-y-6 bg-white rounded-lg shadow-xl">
-                        <h2 class="text-3xl font-bold text-center text-gray-800">Event App Login</h2>
-                        <!-- IMPORTANT SECURITY WARNING -->
-                        <div class="p-3 text-sm text-yellow-800 bg-yellow-100 rounded-lg">
-                            <strong>Demo Mode:</strong> This app uses a non-secure login system for demonstration. Do not use real passwords.
-                            <br><strong>Admin:</strong> admin / admin
+                <div class="min-h-screen bg-gray-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
+                    <div class="sm:mx-auto sm:w-full sm:max-w-md">
+                        <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900">${title}</h2>
+                    </div>
+
+                    <div class="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
+                        <div class="bg-white py-8 px-4 shadow-lg sm:rounded-lg sm:px-10">
+                            <form class_="space-y-6">
+                                ${showRegister ? `
+                                <div>
+                                    <label for="displayName" class="block text-sm font-medium text-gray-700">Display Name</label>
+                                    <div class="mt-1">
+                                        <input id="displayName" name="displayName" type="text" required class="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                                    </div>
+                                </div>
+                                ` : ''}
+                                <div>
+                                    <label for="email" class="block text-sm font-medium text-gray-700">Email address</label>
+                                    <div class="mt-1">
+                                        <input id="email" name="email" type="email" autocomplete="email" required class="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                                    </div>
+                                </div>
+                                <div>
+                                    <label for="password" class="block text-sm font-medium text-gray-700">Password</label>
+                                    <div class="mt-1">
+                                        <input id="password" name="password" type="password" autocomplete="current-password" required class="appearance-none block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                                    </div>
+                                </div>
+                                <div>
+                                    <button data-action="${showRegister ? 'register' : 'login'}" type="button" class="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition duration-150">
+                                        ${buttonText}
+                                    </button>
+                                </div>
+                            </form>
+                            <div class="mt-6">
+                                <div class="relative">
+                                    <div class="absolute inset-0 flex items-center">
+                                        <div class="w-full border-t border-gray-300"></div>
+                                    </div>
+                                    <div class="relative flex justify-center text-sm">
+                                        <span class="px-2 bg-white text-gray-500">Or</span>
+                                    </div>
+                                </div>
+                                <div class="mt-6">
+                                    <button data-action="toggle-register" data-view="${toggleAction}" type="button" class="w-full inline-flex justify-center py-2 px-4 border border-gray-300 rounded-md shadow-sm bg-white text-sm font-medium text-gray-500 hover:bg-gray-50 transition duration-150">
+                                        ${toggleText}
+                                    </button>
+                                </div>
+                            </div>
                         </div>
-                        <div id="login-error" class="hidden p-3 text-red-700 bg-red-100 rounded-lg"></div>
-                        <form id="login-form" class="space-y-4">
-                            <div>
-                                <label for="username" class="block text-sm font-medium text-gray-700">Username</label>
-                                <input id="username" name="username" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="admin">
-                            </div>
-                            <div>
-                                <label for="password" class="block text-sm font-medium text-gray-700">Password</label>
-                                <input id="password" name="password" type="password" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" value="admin">
-                            </div>
-                            <button id="login-btn" type="button" class="w-full px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition duration-200">
-                                Login
-                            </button>
-                        </form>
                     </div>
                 </div>
             `;
         }
 
         async function handleLogin() {
-            const username = document.getElementById('username').value;
+            const email = document.getElementById('email').value;
             const password = document.getElementById('password').value;
-            const errorDiv = document.getElementById('login-error');
-            errorDiv.classList.add('hidden');
+            if (!email || !password) return showToast('Please enter email and password', 'error');
 
-            if (!username || !password) {
-                errorDiv.textContent = 'Please enter username and password.';
-                errorDiv.classList.remove('hidden');
-                return;
-            }
-
-            // Hardcoded Admin Login
-            if (username === 'admin' && password === 'admin') {
-                console.log('Admin login successful');
-                app.currentUser = { id: 'admin', username: 'admin', role: 'admin', displayName: 'Administrator' };
-                sessionStorage.setItem('eventAppUser', JSON.stringify(app.currentUser));
-                renderView('adminDashboard');
-                return;
-            }
-
-            // Custom User Login
             try {
-                const usersRef = collection(app.db, paths.users());
-                const q = query(usersRef, where("username", "==", username), where("password", "==", password));
-                const querySnapshot = await getDocs(q);
-
-                if (querySnapshot.empty) {
-                    errorDiv.textContent = 'Invalid username or password.';
-                    errorDiv.classList.remove('hidden');
-                } else {
-                    const userDoc = querySnapshot.docs[0];
-                    console.log('User login successful:', userDoc.data().username);
-                    app.currentUser = {
-                        id: userDoc.id,
-                        role: 'user',
-                        ...userDoc.data()
-                    };
-                    sessionStorage.setItem('eventAppUser', JSON.stringify(app.currentUser));
-                    renderView('userDashboard');
-                }
+                await signInWithEmailAndPassword(app.auth, email, password);
+                // onAuthStateChanged will handle the redirect
+                showToast('Login successful!', 'success');
             } catch (e) {
-                console.error("Login Error:", e);
-                errorDiv.textContent = 'An error occurred during login.';
-                errorDiv.classList.remove('hidden');
+                console.error("Login Error:", e.message);
+                showToast(`Login Error: ${e.message}`, 'error');
             }
         }
 
-        // --- ADMIN: DASHBOARD ---
-        function renderAdminDashboard() {
+        async function handleRegister() {
+            const displayName = document.getElementById('displayName').value;
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            if (!displayName || !email || !password) return showToast('Please fill all fields', 'error');
+
+            try {
+                // 1. Create user in Auth
+                const userCredential = await createUserWithEmailAndPassword(app.auth, email, password);
+                const user = userCredential.user;
+
+                // 2. Create user metadata doc in Firestore
+                const newUserDoc = {
+                    uid: user.uid,
+                    email: user.email,
+                    displayName: displayName,
+                    role: 'user' // All new signups are 'user'
+                };
+                await setDoc(doc(app.db, paths.userDoc(user.uid)), newUserDoc);
+
+                // onAuthStateChanged will handle login and redirect
+                showToast('Registration successful!', 'success');
+            } catch (e) {
+                console.error("Register Error:", e.message);
+                showToast(`Register Error: ${e.message}`, 'error');
+            }
+        }
+
+
+        // --- Admin/User Wrapper ---
+        function getDashboardWrapper(title, content) {
             return `
-                <div class="max-w-7xl mx-auto p-4 md:p-8">
-                    ${getNav('admin')}
-                    <div class="bg-white p-8 rounded-lg shadow-xl">
-                        <h1 class="text-4xl font-bold text-gray-800 mb-6">Admin Dashboard</h1>
-                        <p class="text-lg text-gray-600 mb-8">Welcome, ${app.currentUser.displayName}.</p>
-                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            <div class="bg-blue-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
-                                <h3 class="text-2xl font-semibold text-blue-800 mb-3">User Management</h3>
-                                <p class="text-blue-600 mb-4">Create, view, and delete user accounts.</p>
-                                <button data-view="adminUserManagement" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition">Go to Users</button>
+                <div class="h-screen flex overflow-hidden bg-gray-100">
+                    <!-- Sidebar -->
+                    <div class="hidden md:flex md:flex-shrink-0">
+                        <div class="flex flex-col w-64">
+                            ${getNav(app.currentUser.role)}
+                        </div>
+                    </div>
+                    <!-- Main content -->
+                    <div class="flex flex-col w-0 flex-1 overflow-hidden">
+                        <!-- Top bar -->
+                        <div class="relative z-10 flex-shrink-0 flex h-16 bg-white shadow-md border-b border-gray-200">
+                            <!-- Mobile menu button -->
+                            <button data-action="toggle-mobile-menu" class="px-4 border-r border-gray-200 text-gray-500 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 md:hidden">
+                                <!-- ... mobile menu icon ... -->
+                            </button>
+                            <div class="flex-1 px-4 flex justify-between">
+                                <div class="flex-1 flex items-center">
+                                    <h1 class="text-2xl font-semibold text-gray-800">${title}</h1>
+                                </div>
+                                <div class="ml-4 flex items-center md:ml-6">
+                                    <span class="text-gray-600 mr-3">Welcome, <span class="font-medium text-gray-900">${app.currentUser.displayName}</span></span>
+                                    <button data-action="logout" class="p-2 rounded-full text-gray-500 hover:text-gray-700 hover:bg-gray-100 transition duration-150 ease-in-out" title="Logout">
+                                        ${getIcon('logout')}
+                                    </button>
+                                </div>
                             </div>
-                            <div class="bg-green-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
-                                <h3 class="text-2xl font-semibold text-green-800 mb-3">Test Creator</h3>
-                                <p class="text-green-600 mb-4">Design new tests with MCQs, timers, and interruptions.</p>
-                                <button data-view="adminTestCreation" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition">Create Test</button>
+                        </div>
+                        <!-- Main content area -->
+                        <main class="flex-1 relative overflow-y-auto focus:outline-none">
+                            <div class="py-8 px-4 md:px-10">
+                                ${content}
                             </div>
-                            <div class="bg-yellow-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
-                                <h3 class="text-2xl font-semibold text-yellow-800 mb-3">Test Assignment</h3>
-                                <p class="text-yellow-600 mb-4">Assign your created tests to specific users.</p>
-                                <button data-view="adminTestAssignment" class="px-4 py-2 bg-yellow-600 text-white rounded-lg hover:bg-yellow-700 transition">Assign Tests</button>
+                        </main>
+                    </div>
+                </div>
+            `;
+        }
+        function renderAdminDashboard() {
+            const content = `
+                <div class="animate-fade-in">
+                    <h2 class="text-3xl font-bold text-gray-800">Welcome, Admin!</h2>
+                    <p class="mt-2 text-lg text-gray-600">You can manage users, create tests, and view results from here.</p>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mt-8">
+                        <div class="bg-white p-6 rounded-lg shadow-lg border border-gray-200">
+                            <div class="flex items-center">
+                                <span class="p-3 rounded-full bg-indigo-100 text-indigo-600">${getIcon('users')}</span>
+                                <h3 class="ml-4 text-xl font-semibold text-gray-700">User Management</h3>
                             </div>
-                            <div class="bg-purple-50 p-6 rounded-lg shadow-md hover:shadow-lg transition-shadow">
-                                <h3 class="text-2xl font-semibold text-purple-800 mb-3">View Results</h3>
-                                <p class="text-purple-600 mb-4">Check scores, review answers, and launch leaderboards.</p>
-                                <button data-view="adminResults" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition">View Results</button>
+                            <p class="mt-4 text-gray-600">Create, view, and manage all users on the platform.</p>
+                            <button data-action="navigate" data-view="adminUserManagement" class="mt-4 font-medium text-indigo-600 hover:text-indigo-800 transition">Go to Users &rarr;</button>
+                        </div>
+                        <div class="bg-white p-6 rounded-lg shadow-lg border border-gray-200">
+                            <div class="flex items-center">
+                                <span class="p-3 rounded-full bg-indigo-100 text-indigo-600">${getIcon('testCreator')}</span>
+                                <h3 class="ml-4 text-xl font-semibold text-gray-700">Test Creator</h3>
                             </div>
+                            <p class="mt-4 text-gray-600">Design new tests with questions, timers, and interruptions.</p>
+                            <button data-action="navigate" data-view="adminTestCreation" class="mt-4 font-medium text-indigo-600 hover:text-indigo-800 transition">Create a Test &rarr;</button>
+                        </div>
+                        <div class="bg-white p-6 rounded-lg shadow-lg border border-gray-200">
+                            <div class="flex items-center">
+                                <span class="p-3 rounded-full bg-indigo-100 text-indigo-600">${getIcon('results')}</span>
+                                <h3 class="ml-4 text-xl font-semibold text-gray-700">View Results</h3>
+                            </div>
+                            <p class="mt-4 text-gray-600">See test results in real-time and launch leaderboards.</p>
+                            <button data-action="navigate" data-view="adminResults" class="mt-4 font-medium text-indigo-600 hover:text-indigo-800 transition">View Results &rarr;</button>
                         </div>
                     </div>
                 </div>
             `;
+            return getDashboardWrapper('Dashboard', content);
         }
 
         // --- ADMIN: USER MANAGEMENT ---
+        // --- ADMIN: USER MANAGEMENT (UPGRADED) ---
         function renderAdminUserManagement() {
-            return `
-                <div class="max-w-7xl mx-auto p-4 md:p-8">
-                    ${getNav('admin')}
-                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                        <!-- Create User Form -->
-                        <div class="lg:col-span-1 bg-white p-6 rounded-lg shadow-xl">
-                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Create New User</h2>
-                            <form id="create-user-form" class="space-y-4">
-                                <div>
-                                    <label for="new-display-name" class="block text-sm font-medium text-gray-700">Display Name</label>
-                                    <input id="new-display-name" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                                </div>
-                                <div>
-                                    <label for="new-username" class="block text-sm font-medium text-gray-700">Username</label>
-                                    <input id="new-username" type="text" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                                </div>
-                                <div>
-                                    <label for="new-password" class="block text-sm font-medium text-gray-700">Password</label>
-                                    <input id="new-password" type="password" required class="w-full px-3 py-2 mt-1 border border-gray-300 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-                                    <p class="text-xs text-yellow-600 mt-1">Warning: Passwords are stored in plain text for this demo.</p>
-                                </div>
-                                <button id="create-user-btn" type="button" class="w-full px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition">
-                                    Create User
-                                </button>
-                            </form>
-                        </div>
-                        <!-- User List -->
-                        <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-xl">
-                            <h2 class="text-2xl font-bold text-gray-800 mb-4">Existing Users</h2>
-                            <div id="user-list-container" class="space-y-3 max-h-96 overflow-y-auto">
-                                ${getLoadingSpinner()}
-                            </div>
-                        </div>
+            // NOTE: This form is now for adding *extra* users.
+            // Regular users register themselves. Admins can create users (or other admins) here.
+            const content = `
+                <div class="bg-white p-6 rounded-lg shadow-lg border border-gray-200">
+                    <h3 class="text-2xl font-bold text-gray-800 mb-2">Current Users</h3>
+                    <p class="text-sm text-gray-600 mb-4">Users can register themselves on the login page. From here, you can view all registered users and manage their data.</p>
+                    <div id="user-list-container" class="space-y-3">
+                        ${getSkeletonLoader()}
                     </div>
                 </div>
             `;
+            return getDashboardWrapper('User Management', content);
         }
 
         async function loadUsersForAdmin() {
             try {
                 const usersRef = collection(app.db, paths.users());
-                const q = query(usersRef); // Add orderBy if needed, but requires index
-
-                onSnapshot(q, (querySnapshot) => {
+                onSnapshot(usersRef, (querySnapshot) => {
                     const container = document.getElementById('user-list-container');
+                    if (!container) return; // View changed
                     if (querySnapshot.empty) {
                         container.innerHTML = '<p class="text-gray-500">No users found.</p>';
                         return;
                     }
-                    container.innerHTML = querySnapshot.docs.map(doc => `
-                        <div class="flex justify-between items-center p-3 bg-gray-50 rounded-lg border">
+                    container.innerHTML = querySnapshot.docs.map(doc => {
+                        const user = doc.data();
+                        // Don't let admin delete themselves
+                        const isSelf = user.uid === app.currentUser.uid;
+                        return `
+                        <div class="flex items-center justify-between p-4 bg-gray-50 rounded-lg border border-gray-200">
                             <div>
-                                <p class="font-semibold text-gray-700">${doc.data().displayName}</p>
-                                <p class="text-sm text-gray-500">@${doc.data().username}</p>
+                                <p class="font-medium text-gray-900">${user.displayName}</p>
+                                <p class="text-sm text-gray-500">${user.email} - <span class="font-medium ${user.role === 'admin' ? 'text-red-600' : 'text-gray-600'}">${user.role}</span></p>
                             </div>
-                            <button data-action="delete-user" data-id="${doc.id}" class="px-3 py-1 bg-red-500 text-white text-sm rounded-lg hover:bg-red-600 transition">&times; Delete</button>
+                            <button data-action="delete-user" data-id="${user.uid}" ${isSelf ? 'disabled' : ''} class="p-2 rounded-full text-gray-400 hover:bg-red-100 hover:text-red-600 transition disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-gray-400">
+                                ${getIcon('trash')}
+                            </button>
                         </div>
-                    `).join('');
+                    `}).join('');
                 }, (error) => {
                     console.error("Error loading users:", error);
-                    // FIX: Check if container exists before setting innerHTML
                     const container = document.getElementById('user-list-container');
                     if (container) container.innerHTML = '<p class="text-red-500">Error loading users.</p>';
                 });
 
             } catch (e) {
                 console.error("Error setting up user snapshot:", e);
-                // FIX: Check if container exists before setting innerHTML
                 const container = document.getElementById('user-list-container');
                 if (container) container.innerHTML = '<p class="text-red-500">Error loading users.</p>';
             }
         }
 
         async function handleCreateUser() {
-            const displayName = document.getElementById('new-display-name').value;
-            const username = document.getElementById('new-username').value;
-            const password = document.getElementById('new-password').value;
-
-            if (!displayName || !username || !password) {
-                showToast('All fields are required.', 'error');
-                return;
-            }
-
-            try {
-                // Check if username already exists
-                const usersRef = collection(app.db, paths.users());
-                const q = query(usersRef, where("username", "==", username));
-                const existing = await getDocs(q);
-
-                if (!existing.empty) {
-                    showToast('Username already exists.', 'error');
-                    return;
-                }
-
-                // Create new user
-                await addDoc(usersRef, {
-                    displayName,
-                    username,
-                    password, // Again, BAD security practice.
-                    role: 'user'
-                });
-
-                showToast('User created successfully!', 'success');
-                document.getElementById('create-user-form').reset();
-
-            } catch (e) {
-                console.error("Error creating user:", e);
-                showToast('Error creating user.', 'error');
-            }
+            showToast('User creation from admin panel requires a server (Firebase Functions) to be secure. Please ask users to register themselves.', 'error');
         }
 
-        async function handleDeleteUser(id) {
+
+        async function handleDeleteUser(uid) {
+            // This also should be a server-side action.
+            // A client-side delete can delete the doc, but not the *Auth* user.
+            // For this demo, we'll just delete the doc.
+            if (!uid) return;
             try {
-                await deleteDoc(doc(app.db, paths.userDoc(id)));
-                showToast('User deleted.', 'success');
-                // The onSnapshot listener will update the list automatically
+                await deleteDoc(doc(app.db, paths.userDoc(uid)));
+                showToast('User document deleted. (Auth user still exists)', 'success');
             } catch (e) {
-                console.error("Error deleting user:", e);
-                showToast('Error deleting user.', 'error');
+                console.error('Delete User Error:', e);
+                showToast('Error deleting user doc.', 'error');
             }
         }
 
@@ -1682,6 +1714,11 @@
 
     <!-- Custom Styles -->
     <style>
+        /* UPGRADE: Use Inter font */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+
         /* Simple fade-in animation */
         @keyframes fade-in {
             from {
@@ -1718,13 +1755,13 @@
     </style>
 </head>
 
-<body class="bg-gray-100 font-sans">
+<body class="bg-gray-100">
 
     <!-- Main Application Container -->
     <div id="app-container">
         <!-- Views will be rendered here by JavaScript -->
         <div class="flex justify-center items-center min-h-screen">
-            <div class="animate-spin rounded-full h-24 w-24 border-t-4 border-b-4 border-blue-500"></div>
+            <div class="animate-spin rounded-full h-24 w-24 border-t-4 border-b-4 border-indigo-500"></div>
         </div>
     </div>
 
