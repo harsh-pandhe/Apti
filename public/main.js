@@ -310,12 +310,12 @@ function renderLoginView() {
                 <p class="login-subtitle">Welcome! Please enter your details.</p>
                 <div class="form-group">
                     <label for="username" class="form-label">Username</label>
-                    <input type="text" id="username" class="form-input" value="admin" placeholder="Enter your username">
+                    <input type="text" id="username" class="form-input" placeholder="Enter your username">
                 </div>
                 <div class="form-group">
                     <label for="password" class="form-label">Password</label>
                     <div class="password-input-group">
-                        <input type="password" id="password" class="form-input" value="admin" placeholder="Enter your password">
+                        <input type="password" id="password" class="form-input" placeholder="Enter your password">
                         <button type="button" class="toggle-password-visibility" data-action="toggle-password">
                             <span class="icon">👁️</span>
                         </button>

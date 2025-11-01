@@ -114,8 +114,8 @@ function renderUserTestTaking(data) {
 
         return `
             <div class="card question-card">
-                <h3 class="h3">Question ${index + 1} (${q.marks} Mark${q.marks > 1 ? 's' : ''})</h3>
-                <p style="font-size: 1.1rem; margin-bottom: 1rem;">${q.q}</p>
+                <h3 class="h3">Question ${index + 1} <span class="question-marks">(${q.marks} Mark${q.marks > 1 ? 's' : ''})</span></h3>
+                <p class="question-text">${q.q}</p>
                 <div class="question-options">
                     ${options.map(opt => `
                         <label class="option-label">
@@ -138,7 +138,8 @@ function renderUserTestTaking(data) {
                     <strong class="timer-display timer-main">Time Left: <span id="overall-timer">--:--</span></strong>
                 </div>
             </div>
-            <div class="main-content test-content">
+            <!-- UPDATED: Removed 'main-content' class to fix padding -->
+            <div class="test-content">
                 <form id="test-form">
                     ${questionsHtml}
                     <button data-action="submit-test" data-id="${userTest.id}" class="btn btn-primary btn-full btn-submit-test">
@@ -328,7 +329,7 @@ function handleWheelSpin() {
     const segmentAngle = 60; // 360 / 6 segments
     const winningDegree = (360 - (extraDegree % 360) + segmentAngle / 2) % 360;
     const winningIndex = Math.floor(winningDegree / segmentAngle);
-    const winningOption = options[winningIndex];
+    // const winningOption = options[winningIndex]; // This line is no longer needed
 
     const innerWheel = document.getElementById('inner-wheel');
     if (innerWheel) {

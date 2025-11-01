@@ -5,9 +5,18 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Synced Task Timer</title>
-    <!-- Load Tailwind CSS -->
+
+    <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Load local stylesheet -->
+
+    <!-- Bootstrap CSS (for new wheel) -->
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.3.1/css/bootstrap.min.css" crossorigin>
+
+    <!-- Google Font (for new wheel) -->
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700&display=swap" rel="stylesheet">
+
+    <!-- Local Stylesheet (Must come AFTER Bootstrap to override) -->
     <link rel="stylesheet" href="style.css">
 </head>
 
@@ -160,31 +169,59 @@
 
     </div>
 
-    <!-- ======================== -->
-    <!-- ===== PICKER WHEEL MODAL ==== -->
-    <!-- ======================== -->
+    <!-- =================================== -->
+    <!-- ===== PICKER WHEEL MODAL (NEW) ==== -->
+    <!-- =================================== -->
+
+    <!-- This is the main modal backdrop from our app -->
     <div id="picker-wheel-modal"
         class="modal-hidden fixed inset-0 z-50 items-center justify-center bg-black bg-opacity-80">
-        <div class="flex flex-col items-center p-8 bg-gray-800 rounded-lg shadow-2xl">
-            <h2 id="picker-title" class="mb-6 text-3xl font-bold text-white">Spinning for a task...</h2>
 
-            <div class="relative flex items-center justify-center w-[300px] h-[300px] mb-6">
-                <div id="wheel-pointer"></div>
-                <div id="wheel">
-                    <!-- Wheel segments (now text) injected here -->
+        <!-- This is the wheel wrapper from YOUR code -->
+        <div class="wheel-wrapper">
+            <h2 id="picker-title" class="text-3xl font-bold text-white text-center mb-4">Spinning for a task...</h2>
+            <div id="wheel-container">
+                <div id="wheel"></div>
+                <!-- Spin button removed, as server triggers spin -->
+                <div class="marker"></div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- This is the result modal from YOUR code, adapted for our app -->
+    <div class="modal" tabindex="-1" role="dialog" id="result-modal">
+        <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
+            <div class="modal-content bg-gray-800 text-white">
+                <div class="modal-header border-gray-700">
+                    <h5 class="modal-title">Your Task:</h5>
+                </div>
+                <div class="modal-body">
+                    <p id="result-task-text" class="text-lg font-semibold">Task goes here.</p>
+                </div>
+                <div class="modal-footer border-gray-700">
+                    <!-- This is our app's "Done" button, moved here -->
+                    <button type="button" id="task-done-btn" class="btn btn-success w-full">Done!</button>
                 </div>
             </div>
-
-            <button id="task-done-btn"
-                class="hidden w-full px-6 py-3 mt-4 text-lg font-bold text-white bg-green-600 rounded-md hover:bg-green-700">
-                Done!
-            </button>
         </div>
     </div>
 
-    <!-- Load Socket.io client -->
+
+    <!-- =================================== -->
+    <!-- ===== SCRIPT DEPENDENCIES (NEW) ==== -->
+    <!-- =================================== -->
+
+    <!-- jQuery (for new wheel) -->
+    <script src="https://code.jquery.com/jquery-3.3.1.slim.min.js" crossorigin></script>
+    <!-- Popper.js (for Bootstrap) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.14.7/umd/popper.min.js" crossorigin></script>
+    <!-- Bootstrap JS (for new wheel's modals) -->
+    <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.3.1/js/bootstrap.min.js" crossorigin></script>
+
+    <!-- Socket.io client -->
     <script src="/socket.io/socket.io.js"></script>
-    <!-- Load local script -->
+    <!-- Local app script -->
     <script src="script.js"></script>
 </body>
 

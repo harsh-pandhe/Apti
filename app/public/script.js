@@ -1,3 +1,6 @@
+/* NOTE: This script now relies on jQuery, Popper, and Bootstrap JS
+  being loaded in index.html for the new wheel to work.
+*/
 document.addEventListener('DOMContentLoaded', () => {
 
     // --- STATE & CONSTANTS ---
@@ -10,7 +13,8 @@ document.addEventListener('DOMContentLoaded', () => {
         currentPage: 'login' // Track current page
     };
 
-    const WHEEL_COLORS = [
+    // New colors for the new wheel
+    const WHEEL_COLORS_NEW = [
         '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
         '#ec4899', '#14b8a6', '#f97316', '#6366f1', '#d946ef'
     ];
@@ -19,23 +23,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const pages = {
         login: document.getElementById('page-login'),
         admin: document.getElementById('page-admin'),
-        user: document.getElementById('page-user'), // This is now the user dashboard
-        'active-room': document.getElementById('page-active-room') // New page for full-screen timer
+        user: document.getElementById('page-user'),
+        'active-room': document.getElementById('page-active-room')
     };
     const loginForm = document.getElementById('login-form');
     const loginError = document.getElementById('login-error');
     const adminLogoutBtn = document.getElementById('admin-logout-btn');
-    const userLogoutBtn = document.getElementById('user-logout-btn'); // Moved to dashboard
+    const userLogoutBtn = document.getElementById('user-logout-btn');
 
     const createUserForm = document.getElementById('create-user-form');
     const createRoomForm = document.getElementById('create-room-form');
     const userChecklist = document.getElementById('user-checklist');
-    const roomList = document.getElementById('room-list'); // Admin room list
-    const userRoomList = document.getElementById('user-room-list'); // User dashboard room list
+    const roomList = document.getElementById('room-list');
+    const userRoomList = document.getElementById('user-room-list');
 
-    const wheelModal = document.getElementById('picker-wheel-modal');
-    const wheelEl = document.getElementById('wheel');
+    // --- New Wheel Elements ---
+    const wheelModal = document.getElementById('picker-wheel-modal'); // Our backdrop
+    const wheelEl = document.getElementById('wheel'); // The wheel itself
     const wheelTitle = document.getElementById('picker-title');
+    // const resultModal = document.getElementById('result-modal'); // Accessed via jQuery
     const taskDoneBtn = document.getElementById('task-done-btn');
 
     // --- API (DATABASE) HELPERS ---
@@ -73,7 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 1. Set up event listeners
         loginForm.addEventListener('submit', handleLogin);
         adminLogoutBtn.addEventListener('click', handleLogout);
-        userLogoutBtn.addEventListener('click', handleLogout); // User logout button
+        userLogoutBtn.addEventListener('click', handleLogout);
         createUserForm.addEventListener('submit', handleCreateUser);
         createRoomForm.addEventListener('submit', handleCreateRoom);
         taskDoneBtn.addEventListener('click', handleTaskDone);
@@ -95,22 +101,19 @@ document.addEventListener('DOMContentLoaded', () => {
             console.log('Socket.io connected:', appState.socket.id);
         });
 
-        // Listen for global room updates (e.g., timer ticks, state changes)
+        // Listen for global room updates
         appState.socket.on('room:update', (updatedRoom) => {
-            // Find and update the room in our local state
             const index = appState.rooms.findIndex(r => r._id === updatedRoom._id);
             if (index !== -1) {
                 appState.rooms[index] = updatedRoom;
             } else {
                 appState.rooms.push(updatedRoom);
             }
-            // Re-render the correct page
             rerenderCurrentPage(updatedRoom);
         });
 
-        // Listen for global room list changes (e.g., new room created, room deleted)
+        // Listen for global room list changes
         appState.socket.on('rooms:updated', () => {
-            // Refetch all rooms and rerender
             if (appState.session) {
                 fetchAllRooms();
             }
@@ -128,7 +131,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderUserDashboard(appState.session.username);
                 break;
             case 'active-room':
-                // Only rerender if the update is for the room we're watching
                 if (updatedRoom && updatedRoom._id === appState.activeRoomId) {
                     renderActiveRoomView();
                 }
@@ -149,8 +151,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function checkSession() {
         const session = appState.session;
         if (session && session.username) {
-            initSocket(); // Connect to socket.io
-            await fetchAllRooms(); // Get initial room state
+            initSocket();
+            await fetchAllRooms();
 
             if (session.username === 'admin') {
                 routeTo('admin');
@@ -177,7 +179,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data.success) {
                 appState.session = data.user;
                 sessionStorage.setItem('timer_app_session', JSON.stringify(data.user));
-                checkSession(); // Re-route
+                checkSession();
             }
         } catch (error) {
             loginError.textContent = error.message || 'Invalid username or password.';
@@ -195,7 +197,7 @@ document.addEventListener('DOMContentLoaded', () => {
         appState.users = [];
         appState.activeRoomId = null;
 
-        routeTo('login'); // Use new router
+        routeTo('login');
     }
 
     // --- ADMIN: USER & ROOM CREATION ---
@@ -209,7 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             await api('/api/users', 'POST', { name, username, password });
             createUserForm.reset();
-            await renderAdminUserChecklist(); // Update the checklist
+            await renderAdminUserChecklist();
             alert('User created successfully!');
         } catch (error) {
             alert(error.message || 'Failed to create user.');
@@ -227,15 +229,14 @@ document.addEventListener('DOMContentLoaded', () => {
             assignedUsers.push(cb.value);
         });
 
-        if (tasks.length === 0) {
-            alert('Please add at least one task for the picker wheel.');
+        if (tasks.length < 2) {
+            alert('Please add at least two tasks for the picker wheel.');
             return;
         }
 
         try {
             await api('/api/rooms', 'POST', { name, timerDuration, tasks, assignedUsers });
             createRoomForm.reset();
-            // No need to call renderAdminRoomList, the socket event 'rooms:updated' will trigger it.
             alert('Room created successfully!');
         } catch (error) {
             alert(error.message || 'Failed to create room.');
@@ -329,9 +330,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- ADMIN: ROOM CONTROLS ---
-    // These functions now EMIT to the server.
-    // The server will handle logic and broadcast the 'room:update' event,
-    // which will trigger the UI update.
 
     function handleStartTimer(roomId) {
         appState.socket.emit('admin:startTimer', roomId);
@@ -349,13 +347,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!confirm('Are you sure you want to delete this room?')) return;
         try {
             await api(`/api/rooms/${roomId}`, 'DELETE');
-            // No need to re-render, socket event 'rooms:updated' will handle it.
         } catch (error) {
             alert(error.message || 'Failed to delete room.');
         }
     }
 
-    // --- USER: DASHBOARD RENDERING (NEW) ---
+    // --- USER: DASHBOARD RENDERING ---
 
     function renderUserDashboard(username) {
         const rooms = appState.rooms;
@@ -397,7 +394,6 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }).join('');
 
-        // Add event listeners to new "View" buttons
         document.querySelectorAll('.btn-view-room').forEach(btn => {
             btn.addEventListener('click', () => handleViewRoom(btn.dataset.id));
         });
@@ -415,13 +411,13 @@ document.addEventListener('DOMContentLoaded', () => {
         renderUserDashboard(appState.session.username);
     }
 
-    // --- USER: ACTIVE ROOM VIEW (NEW) ---
+    // --- USER: ACTIVE ROOM VIEW ---
 
     function renderActiveRoomView() {
         const room = appState.rooms.find(r => r._id === appState.activeRoomId);
         const activeRoomPage = pages['active-room'];
 
-        const backButton = `<button id="btn-back-dash" class="absolute top-4 left-4 px-4 py-2 text-sm font-medium text-white bg-gray-600 rounded-md hover:bg-gray-700">&larr; Back to Dashboard</button>`;
+        const backButton = `<button id="btn-back-dash" class="absolute top-4 left-4 px-4 py-2 text-sm font-medium text-white bg-gray-600 rounded-md hover:bg-gray-700 z-10">&larr; Back to Dashboard</button>`;
 
         if (!room) {
             activeRoomPage.innerHTML = `<div class="flex items-center justify-center h-full">${backButton}<p class="text-red-400">Error: Room not found.</p></div>`;
@@ -429,11 +425,9 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // --- Room is found ---
-
         if (room.isInterrupted) {
             // --- INTERRUPTED (Show Wheel) ---
-            activeRoomPage.innerHTML = ''; // Clear page content, modal will overlay
+            activeRoomPage.innerHTML = ''; // Clear page content
             showPickerWheel(room.tasks, room.selectedTask);
 
         } else if (room.isTimerRunning) {
@@ -470,7 +464,6 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }
 
-        // Add back button listener
         document.getElementById('btn-back-dash')?.addEventListener('click', handleBackToDashboard);
     }
 
@@ -481,65 +474,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
 
-    // --- USER: PICKER WHEEL (IMPROVED) ---
+    // --- USER: PICKER WHEEL (NEW) ---
 
     function showPickerWheel(tasks, selectedTask) {
-        // 1. Build the wheel segments
-        wheelEl.innerHTML = ''; // Clear old segments
-        const segmentAngle = 360 / tasks.length;
-        const gradientColors = [];
+        // 1. Get wheel elements (using jQuery for wheel logic)
+        const $wheel = $('#wheel');
+        $wheel.empty(); // Clear old wheel parts
 
-        tasks.forEach((task, index) => {
-            const color = WHEEL_COLORS[index % WHEEL_COLORS.length];
-            const startAngle = segmentAngle * index;
-            const endAngle = startAngle + segmentAngle;
+        const items = tasks;
+        const colors = WHEEL_COLORS_NEW;
+        const degPerPart = 360 / items.length;
 
-            // For conic-gradient background
-            gradientColors.push(`${color} ${startAngle}deg ${endAngle}deg`);
+        // 2. Build the wheel using YOUR provided logic
+        for (let i = 0; i < items.length; i++) {
+            var part = $('<div>');
+            part.addClass('part');
+            part.css({
+                'background-color': colors[i % colors.length]
+            });
+            part.html('<div class="name">' + items[i] + '</div>');
 
-            // Create and position text label
-            const text = document.createElement('div');
-            text.className = 'wheel-segment';
-            text.textContent = task;
+            if (items.length === 2) {
+                part.css({
+                    'height': '100%',
+                    'transform': 'rotate(' + (i * degPerPart) + 'deg)'
+                });
+            } else {
+                part.css({
+                    'height': Math.tan((degPerPart / 2) * Math.PI / 180) * 100 + '%',
+                    'transform': 'translateY(-50%) rotate(' + (i * degPerPart * -1) + 'deg)',
+                    'clip-path': 'polygon(0 0, 0 100%, 100% 50%)',
+                    'top': '50%'
+                });
+            }
+            $wheel.append(part);
+        }
 
-            const textAngle = startAngle + (segmentAngle / 2); // Angle to center of segment
-            const textRadius = 80; // Distance from center
-
-            // Rotate segment to its angle, translate out from center, then rotate text to be upright
-            text.style.transform = `rotate(${textAngle}deg) translate(${textRadius}px) rotate(-90deg)`;
-
-            wheelEl.appendChild(text);
-        });
-
-        // Set the background gradient
-        wheelEl.style.background = `conic-gradient(${gradientColors.join(', ')})`;
-
-
-        // 2. Show modal
+        // 3. Show our main modal backdrop
+        wheelTitle.textContent = 'Spinning for a task...';
         wheelModal.classList.remove('modal-hidden');
         wheelModal.classList.add('modal-visible');
-        wheelTitle.textContent = 'Spinning for a task...';
-        taskDoneBtn.classList.add('hidden');
-        wheelEl.style.transition = 'none'; // Remove transition for reset
-        wheelEl.style.transform = 'rotate(0deg)'; // Reset position
 
-        // 3. Calculate and apply spin
+        // 4. Calculate and apply spin
+        // We need to spin the wheel so the `selectedTask.index` lands on our marker (right side, 0 deg)
+        // The segments are laid out counter-clockwise (e.g., index 0 is at 0, index 1 is at -degPerPart)
+        // We need to spin *clockwise* to bring the segment to 0.
+
+        // Target angle is the middle of the segment
+        const targetDeg = (selectedTask.index * degPerPart) + (degPerPart / 2);
+        const randomSpins = 5 * 360; // 5 full spins for show
+        const currentDeg = randomSpins + targetDeg;
+
+        // Reset wheel position without animation
+        $wheel.css({ 'transition': 'none', 'transform': 'rotate(0deg)' });
+
+        // Force browser to apply reset
         setTimeout(() => {
-            wheelEl.style.transition = 'transform 4s cubic-bezier(0.23, 1, 0.32, 1)'; // Add transition back
+            // Add animation back and spin to target
+            $wheel.css({
+                'transition': 'transform 4s cubic-bezier(0.23, 1, 0.32, 1)',
+                'transform': 'rotate(' + currentDeg + 'deg)'
+            });
+        }, 50); // Small delay
 
-            // Pointer is on the right (0 deg), so we spin to the segment's center angle
-            const targetAngle = (segmentAngle * selectedTask.index) + (segmentAngle / 2);
-            const randomSpins = 5 * 360; // 5 full spins
-            const finalRotation = randomSpins - targetAngle; // Spin to land on the pointer
-
-            wheelEl.style.transform = `rotate(${finalRotation}deg)`;
-        }, 100); // Short delay to allow browser to apply reset
-
-        // 4. After spin, show result
+        // 5. After spin, show result modal
         setTimeout(() => {
-            wheelTitle.textContent = `Your task: ${selectedTask.text}`;
-            taskDoneBtn.classList.remove('hidden');
-        }, 4100); // 100ms delay + 4000ms animation
+            wheelModal.classList.remove('modal-visible'); // Hide our backdrop
+            wheelModal.classList.add('modal-hidden');
+
+            $('#result-task-text').text(selectedTask.text);
+            $('#result-modal').modal('show'); // Show Bootstrap modal
+        }, 4100); // 50ms delay + 4000ms animation
     }
 
     function handleTaskDone() {
@@ -547,17 +552,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const session = appState.session;
         if (!session) return;
 
-        let myRoom = appState.rooms.find(r => r._id === appState.activeRoomId); // Use activeRoomId
+        let myRoom = appState.rooms.find(r => r._id === appState.activeRoomId);
         if (myRoom) {
             appState.socket.emit('user:taskDone', myRoom._id);
         }
 
-        // Hide modal
-        wheelModal.classList.remove('modal-visible');
-        wheelModal.classList.add('modal-hidden');
+        // Hide Bootstrap modal
+        $('#result-modal').modal('hide');
 
-        // The server event 'room:update' will re-render the active room view
-        // But we can force it just in case
+        // Server event will trigger rerender, but we can force it
+        // to show the timer page immediately
         renderActiveRoomView();
     }
 
